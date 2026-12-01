@@ -1,0 +1,23 @@
+# Home Assistant app skeleton (not tested yet): the same code reads /data/options.json
+# and gets the MQTT broker credentials from the Supervisor on its own.
+name: cyble2mqtt
+version: "0.1.0"
+slug: cyble2mqtt
+description: Itron Cyble G3-ITR water meter (Homerider 868 MHz) to MQTT, with an RTL-SDR dongle
+arch: [amd64, aarch64]
+init: false
+usb: true
+services:
+  - mqtt:need
+options:
+  meter: ""
+  rtl_gain: 32.8
+  save_iq: false
+schema:
+  meter: str
+  rtl_gain: float
+  rtl_ppm: int?
+  rtl_device: str?
+  threshold_db: float?
+  silence_max_h: float?
+  save_iq: bool
