@@ -1,0 +1,17 @@
+# données produites par le conteneur
+/data/
+*.cu8
+*.jsonl
+state.json
+etat.json
+
+# secrets / config locale
+.env
+*.env
+options.json
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
