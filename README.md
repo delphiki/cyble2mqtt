@@ -1,43 +1,204 @@
 # cyble2mqtt
 
-Listens to an **Itron Cyble G3-ITR** radio module (Homerider / Birdz network, 868 MHz) with an RTL-SDR dongle
-and publishes its transmissions to MQTT, with Home Assistant discovery.
+Read your **Itron Cyble G3-ITR** water-meter radio module (Homerider / Birdz network, 868 MHz) with a
+cheap RTL-SDR dongle, and publish your water index and daily consumption to **MQTT** — with automatic
+**Home Assistant** discovery, ready for the Energy dashboard.
 
-Only frames from the configured module are published and stored; other meters nearby are ignored.
+No cloud, no utility account, no key: the reading is picked straight off the air and matches the utility's
+published figures **to the litre**.
 
-Each 16-byte block carries a CRC-16 (wM-Bus polynomial 0x3D65, init 0, stored little-endian): the decoder
-re-aligns and, when needed, repairs every block with it. The meter's frame is relayed ~4 s later by a
-Homerider repeater with the same content (only bytes 4-9, 20-21 and 36-37 change), so the best copy is used.
+> **Will it work with my meter?** Only if your module broadcasts its reading in clear (a LoRa frame — most
+> French Eau du Grand Lyon / Birdz meters do). Some modules keep it encrypted; cyble2mqtt will still show
+> that your meter is alive, but it can't read the index. See [Is my meter supported?](#is-my-meter-supported)
 
-The Homerider content itself is encrypted, but ~24-40 s before each transmission the module also sends a
-LoRa frame (SF12, 125 kHz, sync word 0x12; seen on 867.7 MHz, all EU868 channels are tried) that is not: it carries the meter reading at midnight
-and the consumption of the previous day, in litres (see `lora.py`). Those values match the utility's
-published readings to the litre. They are updated once a day and sent twice (around 08:55 and 20:55).
-The frame also carries three fields decoded only as hypotheses (temperature, a night-flow figure and the
-time of a nightly measurement); they are published as diagnostic sensors, disabled by default, to be
-confirmed over time.
+---
+
+## How it works (in short)
+
+Your module transmits twice a day (around 08:55 and 20:55). Each time, it sends:
+
+- a **LoRa frame** (~24–40 s before the main one) that is **not encrypted** — it carries the **index at
+  midnight** and **yesterday's consumption**, in litres. This is what cyble2mqtt reads for your meter.
+- a **Homerider / wM-Bus frame**, whose useful content is encrypted. cyble2mqtt decodes its header for
+  diagnostics (signal, counter, radio path) and uses it to tell meter *families* apart.
+
+A nearby Homerider repeater relays the frame ~4 s later; cyble2mqtt keeps the cleanest copy.
+
+---
+
+## Requirements
+
+- An **RTL-SDR dongle** (RTL2832U) plugged into the host, within radio range of the meter.
+- A host with **Docker** and **Docker Compose** (a Raspberry Pi 4 is enough — see
+  [Small machines](#small-machines)).
+- An **MQTT broker** — typically the Mosquitto add-on behind your Home Assistant.
+
+On the host, free the dongle from the kernel's DVB-T driver (once):
+
+```sh
+echo 'blacklist dvb_usb_rtl28xxu' | sudo tee /etc/modprobe.d/blacklist-rtl.conf
+sudo rmmod dvb_usb_rtl28xxu 2>/dev/null || true
+```
+
+The dongle can only be used by one program at a time — stop any other capture (rtl_433, etc.) first.
+
+---
+
+## Installation
+
+### 1. Find your module address
+
+It's printed on the module's label, after the `5322` manufacturer code:
+
+```
+5322 12.34.56.78.9A.BC   ->   METER=1234 5678 9ABC
+```
+
+### 2. Configure
+
+Copy the example and fill in your meter and broker:
+
+```sh
+cp .env.example .env
+nano .env        # set METER, MQTT_HOST, MQTT_USER, MQTT_PASSWORD
+```
+
+`.env`:
+
+```ini
+METER=1234 5678 9ABC
+
+MQTT_HOST=192.168.1.10
+MQTT_PORT=1883
+MQTT_USER=your_mqtt_user
+MQTT_PASSWORD=your_mqtt_password
+
+TZ=Europe/Paris
+```
+
+### 3. `docker-compose.yaml`
+
+A ready-to-use file ships with the project:
+
+```yaml
+services:
+  cyble2mqtt:
+    build: .
+    image: cyble2mqtt:0.1.0
+    container_name: cyble2mqtt
+    restart: unless-stopped
+    devices:
+      - /dev/bus/usb:/dev/bus/usb        # the RTL-SDR dongle
+    volumes:
+      - ./data:/data                     # frames.jsonl + state.json
+    environment:
+      METER: "${METER:?set METER in .env}"
+      MQTT_HOST: "${MQTT_HOST:?set MQTT_HOST in .env}"
+      MQTT_PORT: "${MQTT_PORT:-1883}"
+      MQTT_USER: "${MQTT_USER:-}"
+      MQTT_PASSWORD: "${MQTT_PASSWORD:-}"
+      MQTT_PREFIX: "${MQTT_PREFIX:-cyble2mqtt}"
+      DISCOVERY_PREFIX: "${DISCOVERY_PREFIX:-homeassistant}"
+      SAVE_IQ: "${SAVE_IQ:-0}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      TZ: "${TZ:-Europe/Paris}"
+```
+
+### 4. Start
+
+```sh
+docker compose up -d
+docker compose logs -f        # watch it connect and capture
+```
+
+The device appears in Home Assistant right away (via MQTT discovery). Values stay *unknown* until the next
+transmission (~08:55 or ~20:55), then fill in. That's it.
+
+> Prefer a one-off `docker run`? See [Running without Compose](#running-without-compose).
+
+---
 
 ## What shows up in Home Assistant
 
-A "Water meter" device with:
+A **"Water meter"** device with:
 
 | Entity | Content |
 |---|---|
-| Last transmission | time of the last transmission received (the module transmits every 12 h) |
-| Signal | level of the direct frame, in dB above the noise floor |
-| Transmission counter | nibble that goes up by 1 at each transmission (0-15) |
-| Radio path | `direct`, `relay` or `direct + relay` |
-| Frame type | `daily`, `other` or `damaged`; attributes: raw frames in hex and per-block CRC status |
-| Meter mode | `Clear (LoRa)` or `Encrypted` — whether the reading is broadcast in clear; attributes: `family` (A/B) and `has_lora`. A "family B" module keeps its reading encrypted, so no Index is available |
-| Module silent | problem when no transmission for `SILENCE_MAX_H` hours |
-| Index | meter reading at midnight, in litres (`total_increasing`, usable in the Energy dashboard) |
-| Consumption yesterday | litres used the previous day |
-| Index date | midnight the index refers to |
-| Temperature (hypothesis) | likely water/ambient temperature in °C — **unconfirmed**, off by default |
-| Night flow (hypothesis) | a daily night-time flow figure (possible leak indicator) — **unconfirmed**, off by default |
-| Night measurement time (hypothesis) | time of that night measurement (~02:40) — **unconfirmed**, off by default |
+| **Index** | meter reading at midnight, in litres (`total_increasing`, usable in the Energy dashboard) |
+| **Consumption yesterday** | litres used the previous day |
+| **Index date** | the midnight the index refers to |
+| **Meter mode** | `Clear (LoRa)` or `Encrypted` — whether your reading can be read (see below). Attributes: `family` (A/B), `has_lora` |
+| **Last transmission** | time of the last transmission received (the module transmits every 12 h) |
+| **Signal** | level of the direct frame, in dB above the noise floor |
+| **Radio path** | `direct`, `relay` or `direct + relay` |
+| **Transmission counter** | counter that goes up by 1 at each transmission (0–15) |
+| **Frame type** | `daily`, `other` or `damaged`; attributes: raw frames in hex and per-block CRC status |
+| **Module silent** | a *problem* alert when nothing is received for `SILENCE_MAX_H` hours |
 
-## Running with Docker
+Three extra fields are decoded only as **hypotheses** (temperature, a night-flow figure, and the time of a
+nightly measurement). They're published as diagnostic sensors, **disabled by default** — enable them in HA
+if you want to help confirm them over time.
+
+---
+
+## Is my meter supported?
+
+There are two families of modules:
+
+- **Family A** — broadcasts the reading in clear over LoRa. **Fully supported**: you get Index and
+  Consumption. The **Meter mode** sensor shows `Clear (LoRa)`.
+- **Family B** — never sends the LoRa frame; the reading stays encrypted inside the Homerider frame.
+  cyble2mqtt still reports that the meter is alive (signal, transmissions), but **no Index is available**.
+  The **Meter mode** sensor shows `Encrypted`.
+
+So after the first transmission, just look at **Meter mode**. If it says `Clear (LoRa)`, you're all set. If
+it says `Encrypted`, see [Encrypted meters (family B)](#encrypted-meters-family-b).
+
+---
+
+## Configuration reference
+
+### Common
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `METER` | *(required)* | module address from the label (e.g. `5322 12.34.56.78.9A.BC` → `1234 5678 9ABC`) |
+| `MQTT_HOST` | | broker address; **without it, readings are only written to the log** |
+| `MQTT_PORT` | `1883` | broker port |
+| `MQTT_USER`, `MQTT_PASSWORD` | | broker credentials |
+| `TZ` | `Europe/Paris` | time zone for logs and timestamps |
+
+### Advanced
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MQTT_PREFIX` | `cyble2mqtt` | topic root: `cyble2mqtt/<address>/reading`, `/state`, `/frame`, `/silent`, `/availability` |
+| `DISCOVERY_PREFIX` | `homeassistant` | Home Assistant discovery prefix |
+| `SILENCE_MAX_H` | `13` | hours of silence before the "Module silent" alert |
+| `SAVE_IQ` | `0` | `1`: also keep the raw IQ of each frame from the module in `/data/iq/` (grows fast) |
+| `LOG_LEVEL` | `INFO` | `DEBUG` logs every burst and decoding attempt |
+| `DECODE_WORKERS` | `1` | decoding processes; `0` decodes in the main process (riskier on a slow CPU) |
+| `THRESHOLD_DB` | `6` | burst-detection threshold above the noise floor |
+| `RTL_FREQ`, `RTL_RATE` | `868.0e6`, `2.4e6` | tuning; the band must cover 868.05–868.60 MHz, rate a multiple of 600 kHz |
+| `RTL_GAIN`, `RTL_PPM`, `RTL_DEVICE` | `32.8`, `0`, `0` | dongle gain, frequency correction, device index |
+| `INPUT`, `INPUT_START` | | replay a `.cu8` file instead of the dongle (testing), with its start time (ISO 8601) |
+
+In the `/data` volume: `frames.jsonl` (every Homerider and LoRa frame from your module, for analysis) and
+`state.json` (last published state and reading).
+
+---
+
+## Small machines
+
+Burst detection costs about 9 % of one core of an Intel i7-4770S (at 2.4 MS/s); expect 40–50 % on a
+Raspberry Pi 4. Decoding runs in a separate process, so it never holds up detection: a LoRa frame takes ~8 s
+on the i7 and roughly 30–50 s on a Pi 4 — that only delays publication by a few seconds, twice a day. If the
+CPU still can't keep up, dropped samples and bursts are reported in the log rather than lost silently.
+A Raspberry Pi 3 or older is likely too slow.
+
+---
+
+## Running without Compose
 
 ```sh
 docker build -t cyble2mqtt:0.1.0 .
@@ -45,86 +206,63 @@ docker run -d --name cyble2mqtt --restart unless-stopped \
   --device /dev/bus/usb \
   -v /srv/cyble2mqtt:/data \
   -e METER="1234 5678 9ABC" \
-  -e MQTT_HOST=192.168.1.x -e MQTT_USER=... -e MQTT_PASSWORD=... \
+  -e MQTT_HOST=192.168.1.10 -e MQTT_USER=... -e MQTT_PASSWORD=... \
   cyble2mqtt:0.1.0
 ```
 
-The dongle can only be used by one program at a time: stop any other capture first.
-On the host, the `dvb_usb_rtl28xxu` kernel module must be blacklisted.
-
-## Environment variables
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `METER` | (required) | module address, printed on the label (e.g. `5322 12.34.56.78.9A.BC` → `1234 5678 9ABC`) |
-| `MQTT_HOST`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASSWORD` | `1883` | broker; without `MQTT_HOST`, messages are only written to the log |
-| `MQTT_PREFIX` | `cyble2mqtt` | topics `cyble2mqtt/<address>/reading`, `/state`, `/frame`, `/silent`, `/availability` |
-| `DISCOVERY_PREFIX` | `homeassistant` | Home Assistant discovery prefix |
-| `RTL_FREQ`, `RTL_RATE` | `868.0e6`, `2.4e6` | the band must cover 868.05-868.60 MHz; rate must be a multiple of 600 kHz |
-| `RTL_GAIN`, `RTL_PPM`, `RTL_DEVICE` | `32.8`, `0`, `0` | dongle settings |
-| `THRESHOLD_DB` | `6` | burst detection threshold above the noise floor |
-| `SILENCE_MAX_H` | `13` | delay before the "Module silent" alert |
-| `SAVE_IQ` | `0` | `1`: also keep the raw IQ of each frame from the module in `/data/iq/` |
-| `INPUT`, `INPUT_START` | | replay a `.cu8` file instead of the dongle (tests), with its start time (ISO 8601) |
-| `LOG_LEVEL` | `INFO` | `DEBUG` logs every burst and decoding attempt |
-| `DECODE_WORKERS` | `1` | decoding processes; `0` decodes in the main process (more risk of losing samples on a slow CPU) |
-| `TZ` | `Europe/Paris` | time zone for logs and timestamps |
-
-In `/data`: `frames.jsonl` (every Homerider and LoRa frame from the module, for analysis) and `state.json` (last published state and reading).
+---
 
 ## Building and testing
 
 ```sh
-docker build -t cyble2mqtt .            # current architecture
-docker build --target test .            # runs the tests (fictional frames, no dongle needed)
-./build.sh                              # tests + images for amd64 and arm64
+docker build -t cyble2mqtt .               # current architecture
+docker build --target test .               # run the tests (synthetic frames, no dongle needed)
+./build.sh                                  # tests + images for amd64 and arm64
 ./build.sh --push ghcr.io/you/cyble2mqtt   # one multi-architecture image in a registry
 ```
 
-The tests (`tests/`) generate fictional Homerider and LoRa frames from scratch, modulate them to IQ with
-noise, frequency offset and clock drift, and check that they are decoded exactly, including a whole
-replay of the program. No real meter data is used. On an x86 machine, building for arm64 needs QEMU
-emulation (see `build.sh`); under emulation only the quick tests run (`FULL_TESTS=0`), since LoRa
-demodulation is ~100 times slower there. `FULL_ARM64=1 ./build.sh` runs them all (hours).
+The tests generate **fictional** Homerider and LoRa frames from scratch, modulate them to IQ with noise,
+frequency offset and clock drift, and check they decode exactly — including a full replay of the program.
+No real meter data is used. Building for arm64 on an x86 machine needs QEMU; under emulation only the quick
+tests run (`FULL_TESTS=0`), since LoRa demodulation is ~100× slower there. `FULL_ARM64=1 ./build.sh` runs
+them all (hours).
 
-## Small machines
+---
 
-Burst detection costs about 9 % of one core of an Intel i7-4770S (2.4 MS/s); expect 40-50 % on a
-Raspberry Pi 4. Decoding runs in a separate process so it never holds up the detector: a LoRa frame takes
-~8 s on the i7 and probably 30-50 s on a Pi 4, which only delays its publication. If the CPU still cannot
-keep up, dropped samples and bursts are reported in the log instead of being lost silently.
-A Raspberry Pi 3 or older is likely too slow.
+## Encrypted meters (family B)
 
-## Decoding a meter that sends no LoRa frame
-
-Some modules (here called "family B") do not send the clear LoRa frame; their reading sits, encrypted,
-inside the Homerider frame. `outils/analyse_chiffrement.py` helps the community work on those:
+Some modules don't send the clear LoRa frame; their reading sits, encrypted, inside the Homerider frame.
+`tools/analyze_encryption.py` is there for anyone who wants to work on those — it runs locally and sends
+nothing:
 
 ```sh
-python3 outils/analyse_chiffrement.py /data/frames.jsonl           # describe what the frames contain
-python3 outils/analyse_chiffrement.py /data/frames.jsonl releves.json   # + known-plaintext attack
+python3 tools/analyze_encryption.py /data/frames.jsonl               # describe what the frames contain
+python3 tools/analyze_encryption.py /data/frames.jsonl readings.json # + known-plaintext attack
 ```
 
-`releves.json` is `{"2026-11-27": 554447, ...}`: the index **in litres at midnight**, read from your water
-utility's website, for the captured days. The more days (aim for 2-4 weeks), the stronger the analysis.
-The tool runs locally, sends nothing, and on the author's own captures concludes that family-B readings are
-genuinely encrypted (AES-128, per-meter key): without the key they cannot be read. It is a starting point for
-anyone who wants to go further, not a crack.
+`readings.json` maps dates to the index **in litres at midnight**, read from your utility's website, e.g.
+`{"2026-11-27": 554447, ...}`. The more days (aim for 2–4 weeks), the stronger the analysis.
 
-Two things learned while investigating, both important before anyone spends effort here:
+Two things worth knowing before spending effort here:
 
-- **The key exists and the water utility holds it.** The Eau du Grand Lyon / Birdz contract states that each
-  module has its own wM-Bus encryption and authentication keys, and that a copy is given to the utility. In
-  France the utility is now a public body, so a customer can ask for their own meter's key (GDPR right of
-  access / CADA). That is the realistic way to get a key — not brute force.
-- **A key alone is not enough for these frames.** The Homerider frame is *not* standard OMS wM-Bus: its CI
-  field is `0x53` (a standard encrypted telegram uses `0x7A`/`0x8A`), so the transport layer and the way the
-  key is applied are proprietary. Standard tools such as wmbusmeters report "driver: unknown" on it (see
-  wmbusmeters issue #2069) and cannot use the key directly. Decoding a family-B meter would need both the key
-  **and** Birdz's proprietary layer (from documentation or firmware). This image therefore does **not** ship a
-  wM-Bus key option: on these frames it would not work and would only give false hope.
+- **The key exists, and the utility holds it.** The Eau du Grand Lyon / Birdz contract states that each
+  module has its own wM-Bus encryption and authentication keys, and that a copy is given to the utility.
+  In France the utility is now a public body, so a customer can request their own meter's key (GDPR right of
+  access / CADA). That — not brute force — is the realistic way to get one.
+- **A key alone isn't enough here.** The Homerider frame is *not* standard OMS wM-Bus: its CI field is
+  `0x53` (a standard encrypted telegram uses `0x7A`/`0x8A`), so the transport layer and how the key is
+  applied are proprietary. Tools like wmbusmeters report "driver: unknown" (see wmbusmeters issue #2069) and
+  can't use the key directly. Decoding a family-B meter would need both the key **and** Birdz's proprietary
+  layer. cyble2mqtt therefore ships **no** wM-Bus key option — on these frames it wouldn't work and would
+  only give false hope.
 
-## Home Assistant app
+On the author's own captures, family-B readings are genuinely encrypted (AES-128, per-meter key). This tool
+is a starting point for the community, not a crack.
 
-`ha-app/config.yaml` is a skeleton: the same code reads `/data/options.json` and gets the broker
-credentials from the Supervisor on its own (`services: mqtt:need`). Not tested yet.
+---
+
+## Home Assistant add-on
+
+`ha-app/config.yaml` is a skeleton for running cyble2mqtt as a Supervisor add-on: the same code reads
+`/data/options.json` and gets broker credentials from the Supervisor automatically (`services: mqtt:need`).
+Not tested yet — contributions welcome.
