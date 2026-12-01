@@ -28,6 +28,7 @@ A "Water meter" device with:
 | Transmission counter | nibble that goes up by 1 at each transmission (0-15) |
 | Radio path | `direct`, `relay` or `direct + relay` |
 | Frame type | `daily`, `other` or `damaged`; attributes: raw frames in hex and per-block CRC status |
+| Meter mode | `Clear (LoRa)` or `Encrypted` — whether the reading is broadcast in clear; attributes: `family` (A/B) and `has_lora`. A "family B" module keeps its reading encrypted, so no Index is available |
 | Module silent | problem when no transmission for `SILENCE_MAX_H` hours |
 | Index | meter reading at midnight, in litres (`total_increasing`, usable in the Energy dashboard) |
 | Consumption yesterday | litres used the previous day |

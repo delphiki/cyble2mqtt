@@ -39,6 +39,15 @@ class HomeriderFrame(unittest.TestCase):
         self.assertEqual(h["counter"], 5)
         self.assertEqual(homerider.frame_type(h["payload"]), "daily")
 
+    def test_family(self):
+        # the synthetic frame uses the family-A markers (byte 23 low nibble 8, byte 24 0x33)
+        self.assertEqual(homerider.family(self.payload), "A")
+        p = bytearray(self.payload)
+        p[23], p[24] = (p[23] & 0xf0) | 0x06, 0x03     # family-B markers
+        self.assertEqual(homerider.family(bytes(p)), "B")
+        p[24] = 0x99                                    # unknown
+        self.assertIsNone(homerider.family(bytes(p)))
+
     def test_relayed_header(self):
         h = homerider.read_header(synth.homerider_raw(synth.homerider_payload(relayed=True)))
         self.assertEqual(h["meter"], synth.METER.hex())

@@ -138,6 +138,11 @@ class Output:
         self._entity("sensor", "frame_type", {"name": "Frame type", "state_topic": st,
                      "value_template": "{{ value_json.frame_type }}", "entity_category": "diagnostic",
                      "json_attributes_topic": f"{self.base}/frame", "icon": "mdi:file-code-outline"})
+        self._entity("sensor", "meter_mode", {"name": "Meter mode", "state_topic": st,
+                     "value_template": "{{ value_json.meter_mode }}", "entity_category": "diagnostic",
+                     "json_attributes_topic": st,
+                     "json_attributes_template": "{{ {'family': value_json.family, 'has_lora': value_json.has_lora} | tojson }}",
+                     "icon": "mdi:lock-open-variant-outline"})
         self._entity("binary_sensor", "silent", {"name": "Module silent", "state_topic": f"{self.base}/silent",
                      "device_class": "problem", "payload_on": "ON", "payload_off": "OFF"})
         rd = f"{self.base}/reading"                  # from the LoRa frame: reading at midnight
@@ -446,10 +451,18 @@ class Decoder:
         # content: the copy with the fewest wrong blocks (the relayed copy is identical beyond the header)
         best = min((x for x in (d, r) if x), key=lambda x: x["bad"])
         ftype = homerider.frame_type(best["h"]["payload"]) if not best["bad"] else "damaged"
+        # Family A broadcasts the reading in clear (LoRa), B keeps it encrypted. A seen LoRa reading
+        # proves A even if this frame's markers are unclear.
+        has_lora = bool(self.state.get("reading"))
+        fam = homerider.family(best["h"]["payload"]) if not best["bad"] else None
+        if fam is None and has_lora:
+            fam = "A"
+        mode = {"A": "Clear (LoRa)", "B": "Encrypted"}.get(fam, "unknown")
         when = dt.datetime.fromtimestamp(e["t0"]).astimezone().isoformat(timespec="seconds")
         state = {"last_transmission": when, "signal": d["level"] if d else None,
                  "signal_relay": r["level"] if r else None, "transmission_counter": ref["h"]["counter"],
-                 "radio_path": path, "frame_type": ftype}
+                 "radio_path": path, "frame_type": ftype,
+                 "meter_mode": mode, "family": fam, "has_lora": has_lora}
         base = self.out.base
         self.out.pub(f"{base}/state", state)
         self.out.pub(f"{base}/frame", {"direct": d["raw"].hex() if d else None,

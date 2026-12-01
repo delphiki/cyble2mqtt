@@ -226,3 +226,19 @@ def frame_type(s):
         return "incomplete"
     q = [int(c, 16) for c in s[170:194].hex()]
     return "daily" if sum(v <= 3 for v in q) >= 0.9 * len(q) else "other"
+
+
+def family(s):
+    """Meter family from the daily-block markers, or None if unrecognised.
+
+    'A' modules broadcast the reading in clear in a LoRa frame; 'B' modules do not and keep it
+    encrypted inside the Homerider frame. Told apart by the low nibble of byte 23 and byte 24.
+    """
+    if len(s) < 25:
+        return None
+    nibble, b24 = s[23] & 0x0f, s[24]
+    if nibble == 8 and b24 == 0x33:
+        return "A"
+    if nibble == 6 and b24 in (0x03, 0x07, 0x83, 0x87):
+        return "B"
+    return None
