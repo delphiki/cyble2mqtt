@@ -1,0 +1,163 @@
+"""Fictional radio frames for the tests: built from scratch, modulated to IQ like an RTL-SDR would receive them.
+
+Nothing here comes from a real meter: the address, readings and payload bytes are made up.
+"""
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import homerider  # noqa: E402
+import lora  # noqa: E402
+
+RATE = 2.4e6
+CENTRE = 868.0e6
+METER = bytes.fromhex("123456789abc")          # fictional module address
+REPEATER = bytes.fromhex("18ca01020304")       # fictional repeater address
+INDEX_L = 123456                               # fictional reading at midnight
+YESTERDAY_L = 321                              # fictional consumption of the previous day
+
+
+# --- Homerider (wM-Bus mode R2) ------------------------------------------------------------------
+def homerider_payload(counter=5, relayed=False, sender=None):
+    """234-byte payload with a plausible header and a "daily" block of 0-3 codes."""
+    rng = np.random.default_rng(counter)
+    s = bytearray(rng.integers(0, 256, 234, dtype=np.uint8).tobytes())
+    a = METER
+    s[0:4] = bytes([0xE9, 0x44, 0x53, 0x22])
+    s[4:10] = sender or (REPEATER if relayed else METER)
+    s[10:12] = b"\x53\xa0"
+    s[12:20] = bytes([a[0], 0x22, a[2], a[1], a[4], a[3], 0x40, a[5]])   # address copy, reordered
+    s[20] = 0x00
+    s[21] = 0x89 if relayed else 0x88
+    s[23] = (counter << 4) | 0x08
+    s[24] = 0x33
+    s[26:28] = b"\xd5\xab"
+    s[170:194] = bytes(int(x) * 0x10 for x in rng.integers(0, 4, 24))     # nibbles 0-3: "daily" form
+    return bytes(s)
+
+
+def homerider_raw(payload):
+    """Adds the little-endian CRC-16 after each block (10 bytes, then 16)."""
+    out, i, n = bytearray(), 0, 10
+    while i < len(payload):
+        blk = payload[i:i + n]
+        out += blk + homerider.crc16(blk).to_bytes(2, "little")
+        i += n
+        n = 16
+    return bytes(out)
+
+
+def fsk_iq(raw, chips_s, offset_hz, deviation, weak_bit=None, clock_ppm=0.0, snr_db=25.0, seed=1, preamble_s=0.02):
+    """Manchester FSK (bit 1 = chips 01), preamble + wM-Bus sync, as .cu8 samples.
+
+    weak_bit: index of a bit sent wrong with a very small deviation (only the CRC can fix it).
+    """
+    bits = "".join(f"{b:08b}" for b in raw)
+    chips = "10" * max(20, int(preamble_s * chips_s / 2)) + homerider.SYNC_WMBUS + "".join("01" if b == "1" else "10" for b in bits)
+    level = np.array([1.0 if c == "1" else -1.0 for c in chips])
+    if weak_bit is not None:
+        k = len(chips) - 2 * len(bits) + 2 * weak_bit
+        level[k:k + 2] = -0.08 * level[k:k + 2]
+    spc = RATE / (chips_s * (1 + clock_ppm * 1e-6))
+    n = int(len(chips) * spc)
+    idx = np.minimum((np.arange(n) / spc).astype(int), len(chips) - 1)
+    freq = offset_hz + deviation * level[idx]
+    pad = int(0.15 * RATE)
+    sig = np.concatenate([np.zeros(pad), np.exp(1j * 2 * np.pi * np.cumsum(freq) / RATE), np.zeros(pad)])
+    return _to_cu8(sig, snr_db, seed)
+
+
+# --- LoRa ------------------------------------------------------------------------------------------
+def lora_payload(index_l=INDEX_L, yesterday_l=YESTERDAY_L, hour=8, counter=5, meter=METER):
+    p = bytearray(65)
+    p[0:3] = b"\x0e\x53\x22"
+    p[3:9] = meter
+    p[11:14] = b"\x03\x33\x67"
+    p[14] = (counter << 4) | 0x0A
+    p[20:22] = b"\x04\x20"
+    p[22:26] = index_l.to_bytes(4, "little")
+    p[26] = hour
+    p[27:30] = yesterday_l.to_bytes(3, "little")
+    p[37:40] = b"\x6c\x67\x6f"
+    return bytes(p)
+
+
+def _gray_decode(g):
+    v = 0
+    while g:
+        v ^= g
+        g >>= 1
+    return v
+
+
+def _interleave(codewords, sf_app, cw_len):
+    """Inverse of lora._deinterleave: sf_app codewords of cw_len bits -> cw_len symbols of sf_app bits."""
+    de = [lora._bits(c, cw_len) for c in codewords]
+    return [lora._int([de[(i - j - 1) % sf_app][i] for j in range(sf_app)]) for i in range(cw_len)]
+
+
+def _header_checksum(n):
+    bit = lambda v, i: (v >> i) & 1  # noqa: E731
+    a, b, c = n
+    c4 = bit(a, 3) ^ bit(a, 2) ^ bit(a, 1) ^ bit(a, 0)
+    c3 = bit(a, 3) ^ bit(b, 3) ^ bit(b, 2) ^ bit(b, 1) ^ bit(c, 0)
+    c2 = bit(a, 2) ^ bit(b, 3) ^ bit(b, 0) ^ bit(c, 3) ^ bit(c, 1)
+    c1 = bit(a, 1) ^ bit(b, 2) ^ bit(b, 0) ^ bit(c, 2) ^ bit(c, 1) ^ bit(c, 0)
+    c0 = bit(a, 0) ^ bit(b, 1) ^ bit(c, 3) ^ bit(c, 2) ^ bit(c, 1) ^ bit(c, 0)
+    return (c4 << 4) | (c3 << 3) | (c2 << 2) | (c1 << 1) | c0
+
+
+def lora_symbols(payload, cr=1):
+    """Payload -> LoRa SF12 data symbols (explicit header, CRC, low data rate optimisation)."""
+    L = len(payload)
+    crc = lora._crc16(payload[:-2]) ^ payload[-1] ^ (payload[-2] << 8)
+    by = [b ^ lora.WHITE[k] for k, b in enumerate(payload)] + [crc & 0xFF, crc >> 8]
+    nib = [x for b in by for x in (b & 0x0F, b >> 4)]
+    hdr = [L >> 4, L & 0x0F, (cr << 1) | 1]
+    chk = _header_checksum(hdr)
+    hdr += [chk >> 4, chk & 0x0F]
+    sf_app, cwl = lora.SF - 2, cr + 4
+    first = hdr + nib[:sf_app - 5]
+    rest = nib[sf_app - 5:]
+    rest += [0] * (-len(rest) % sf_app)
+    g = _interleave([lora._enc(n, 8) for n in first], sf_app, 8)
+    for i in range(0, len(rest), sf_app):
+        g += _interleave([lora._enc(n, cwl) for n in rest[i:i + sf_app]], sf_app, cwl)
+    return [4 * _gray_decode(x) + 1 for x in g]
+
+
+def lora_iq(payload, channel=867.7e6, cfo_hz=1300.0, snr_db=20.0, seed=2):
+    """Preamble (22 up-chirps), sync word 0x12 (symbols 8, 16), 2.25 down-chirps, data; as .cu8 samples."""
+    N, BW = lora.N, lora.BW
+    T = N / BW
+    ns = int(round(T * RATE))
+    t = np.arange(ns) / RATE
+
+    def chirp(s, up=True):
+        f = ((s * BW / N + BW * t / T) % BW) - BW / 2
+        return f if up else -f
+
+    parts = [chirp(0) for _ in range(22)] + [chirp(8), chirp(16)]     # long preamble, as observed
+    parts += [chirp(0, up=False)] * 2 + [chirp(0, up=False)[:ns // 4]]
+    parts += [chirp(s) for s in lora_symbols(payload)]
+    freq = np.concatenate(parts) + (channel - CENTRE) + cfo_hz
+    pad = int(0.2 * RATE) + 777                       # odd padding: timing not aligned on anything
+    sig = np.concatenate([np.zeros(pad), np.exp(1j * 2 * np.pi * np.cumsum(freq) / RATE), np.zeros(pad)])
+    return _to_cu8(sig, snr_db, seed)
+
+
+def _to_cu8(sig, snr_db, seed):
+    rng = np.random.default_rng(seed)
+    amp = 40.0
+    noise = amp / (10 ** (snr_db / 20)) / np.sqrt(2)
+    x = amp * sig + noise * (rng.standard_normal(len(sig)) + 1j * rng.standard_normal(len(sig)))
+    out = np.empty(2 * len(x), np.float32)
+    out[0::2], out[1::2] = x.real, x.imag
+    return np.clip(np.round(out + 127.5), 0, 255).astype(np.uint8)
+
+
+def noise_cu8(seconds, seed=3, sigma=2.0):
+    rng = np.random.default_rng(seed)
+    return np.clip(np.round(127.5 + sigma * rng.standard_normal(int(2 * seconds * RATE))), 0, 255).astype(np.uint8)

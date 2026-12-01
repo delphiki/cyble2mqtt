@@ -1,0 +1,159 @@
+"""Decoding tests on fictional frames (python3 -m unittest discover -s tests)."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(__file__))
+import synth  # noqa: E402
+from synth import homerider, lora  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# FULL_TESTS=0 skips the slow LoRa demodulation and the whole-program replay (minutes each under QEMU)
+slow = unittest.skipUnless(os.environ.get("FULL_TESTS", "1") == "1", "slow test, FULL_TESTS=0")
+APP = os.path.join(HERE, "..", "cyble2mqtt.py")
+
+
+class HomeriderFrame(unittest.TestCase):
+    def setUp(self):
+        self.payload = synth.homerider_payload(counter=5)
+        self.raw = synth.homerider_raw(self.payload)
+
+    def test_layout(self):
+        self.assertEqual(len(self.raw), homerider.raw_length(0xE9))
+        self.assertEqual(homerider.payload(self.raw), self.payload)
+
+    def test_block_crc_is_little_endian(self):
+        blk, chk = self.raw[:10], self.raw[10:12]
+        self.assertTrue(homerider.block_ok(blk, chk))
+        self.assertFalse(homerider.block_ok(blk, chk[::-1]))
+
+    def test_header(self):
+        h = homerider.read_header(self.raw)
+        self.assertEqual(h["meter"], synth.METER.hex())
+        self.assertFalse(h["relayed"])
+        self.assertEqual(h["counter"], 5)
+        self.assertEqual(homerider.frame_type(h["payload"]), "daily")
+
+    def test_relayed_header(self):
+        h = homerider.read_header(synth.homerider_raw(synth.homerider_payload(relayed=True)))
+        self.assertEqual(h["meter"], synth.METER.hex())
+        self.assertTrue(h["relayed"])
+        self.assertEqual(h["repeater"], synth.REPEATER.hex())
+
+    def test_inconsistent_header_rejected(self):
+        p = bytearray(self.payload)
+        p[12] ^= 0x01
+        self.assertIsNone(homerider.read_header(synth.homerider_raw(bytes(p))))
+
+
+class HomeriderRadio(unittest.TestCase):
+    def test_direct_frame(self):
+        raw = synth.homerider_raw(synth.homerider_payload())
+        res = homerider.decode(synth.fsk_iq(raw, 4800, 90e3, 5e3), 90e3, synth.RATE)
+        self.assertIsNotNone(res)
+        by, rate, complete, blocks = res
+        self.assertEqual((rate, complete, blocks), (2400, True, "v" * 15))
+        self.assertEqual(by, raw)
+
+    def test_relayed_frame_with_clock_drift(self):
+        """Fast repeater frames used to slip a chip: the clock is now tracked on every transition."""
+        raw = synth.homerider_raw(synth.homerider_payload(relayed=True))
+        iq = synth.fsk_iq(raw, 19200, 500e3, 12e3, clock_ppm=300, preamble_s=0.1)
+        by, rate, complete, blocks = homerider.decode(iq, 500e3, synth.RATE)
+        self.assertEqual((rate, blocks), (9600, "v" * 15))
+        self.assertEqual(by, raw)
+
+    def test_weak_bit_repaired_by_crc(self):
+        raw = synth.homerider_raw(synth.homerider_payload())
+        by, _, _, blocks = homerider.decode(synth.fsk_iq(raw, 4800, 90e3, 5e3, weak_bit=700), 90e3, synth.RATE)
+        self.assertIn("r", blocks)
+        self.assertNotIn("x", blocks)
+        self.assertEqual(by, raw)
+
+    def test_noise_is_not_a_frame(self):
+        self.assertIsNone(homerider.decode(synth.noise_cu8(1.0), 90e3, synth.RATE))
+
+
+class LoRaFrame(unittest.TestCase):
+    def test_reading_fields(self):
+        rd = lora.read_reading(synth.lora_payload(hour=20))
+        self.assertEqual(rd, {"meter": synth.METER.hex(), "counter": 5, "index_l": synth.INDEX_L,
+                              "hour": 20, "yesterday_l": synth.YESTERDAY_L,
+                              "guess": {"night_flow": 0, "night_time_s": 0, "temperature_dc": 0x67}})
+
+    def test_other_frame_type_has_no_reading(self):
+        p = bytearray(synth.lora_payload())
+        p[20:22] = b"\x1e\xc7"
+        self.assertIsNone(lora.read_reading(bytes(p)))
+
+    def test_symbols_round_trip(self):
+        p = synth.lora_payload()
+        self.assertEqual(lora.decode_symbols(synth.lora_symbols(p)), (p, True))
+
+
+@slow
+class LoRaRadio(unittest.TestCase):
+    def test_decode_on_usual_channel(self):
+        p = synth.lora_payload()
+        res = lora.decode(synth.lora_iq(p), synth.CENTRE, synth.RATE)
+        self.assertEqual(res, (p, True, 867.7e6))
+
+    def test_decode_on_another_channel(self):
+        p = synth.lora_payload(index_l=654321)
+        payload, ok, channel = lora.decode(synth.lora_iq(p, channel=868.1e6, cfo_hz=-2100), synth.CENTRE, synth.RATE)
+        self.assertEqual((payload, ok, channel), (p, True, 868.1e6))
+
+    def test_noise_is_not_a_frame(self):
+        self.assertIsNone(lora.decode(synth.noise_cu8(3.3), synth.CENTRE, synth.RATE))
+
+
+@slow
+class EndToEnd(unittest.TestCase):
+    """Whole program on a fictional recording: LoRa frame, direct and relayed Homerider frames,
+    plus a LoRa frame from another meter that must be ignored."""
+
+    def test_replay(self):
+        other = bytes.fromhex("aabbccddeeff")
+        parts = [synth.noise_cu8(1.5, seed=10),
+                 synth.lora_iq(synth.lora_payload(meter=other, index_l=999999), seed=11),
+                 synth.noise_cu8(2.0, seed=12),
+                 synth.lora_iq(synth.lora_payload(), seed=13),
+                 synth.noise_cu8(2.0, seed=14),
+                 synth.fsk_iq(synth.homerider_raw(synth.homerider_payload()), 4800, 90e3, 5e3, seed=15),
+                 synth.noise_cu8(1.0, seed=16),
+                 synth.fsk_iq(synth.homerider_raw(synth.homerider_payload(relayed=True)), 19200, 500e3, 12e3,
+                              preamble_s=0.1, seed=17),
+                 synth.noise_cu8(1.5, seed=18)]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "replay.cu8")
+            np.concatenate(parts).tofile(path)
+            env = dict(os.environ, METER="5322 12.34.56.78.9A.BC", INPUT=path, INPUT_START="2026-01-15T08:54:00",
+                       DATA_DIR=os.path.join(d, "data"), MQTT_HOST="", TZ="Europe/Paris", DECODE_WORKERS="1")
+            out = subprocess.run([sys.executable, APP], env=env, capture_output=True, text=True, timeout=int(os.environ.get("TEST_TIMEOUT", 600)))
+            log = out.stdout + out.stderr
+            self.assertEqual(out.returncode, 0, log)
+            msgs = {}
+            for line in log.splitlines():
+                if " MQTT cyble2mqtt/" in line and not line.rstrip().endswith("…"):
+                    topic, payload = line.split(" MQTT ", 1)[1].split(" ", 1)
+                    msgs.setdefault(topic.rsplit("/", 1)[1], []).append(payload)
+            readings = [json.loads(m) for m in msgs.get("reading", [])]
+            self.assertEqual(len(readings), 1, log)
+            self.assertEqual(readings[0]["index_l"], synth.INDEX_L)
+            self.assertEqual(readings[0]["yesterday_l"], synth.YESTERDAY_L)
+            self.assertEqual(readings[0]["index_time"], "2026-01-15T00:00:00+01:00")
+            state = json.loads(msgs["state"][-1])
+            self.assertEqual(state["radio_path"], "direct + relay")
+            self.assertEqual(state["frame_type"], "daily")
+            self.assertEqual(state["transmission_counter"], 5)
+            with open(os.path.join(d, "data", "state.json")) as fh:
+                self.assertEqual(json.load(fh)["reading"]["index_l"], synth.INDEX_L)
+
+
+if __name__ == "__main__":
+    unittest.main()
