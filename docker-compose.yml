@@ -1,0 +1,29 @@
+services:
+  cyble2mqtt:
+    build: .
+    image: cyble2mqtt:0.1.0
+    container_name: cyble2mqtt
+    restart: unless-stopped
+    # The RTL-SDR dongle. The whole USB bus is exposed so the container finds it
+    # regardless of the bus/device number it gets. On the host, the
+    # dvb_usb_rtl28xxu kernel module must be blacklisted, and no other program
+    # may use the dongle at the same time.
+    devices:
+      - /dev/bus/usb:/dev/bus/usb
+    volumes:
+      - ./data:/data
+    environment:
+      # Required. Address of your module (see .env). Kept out of this file so no
+      # personal data is committed: set it, and the MQTT broker, in .env.
+      METER: "${METER:?set METER in .env}"
+      MQTT_HOST: "${MQTT_HOST:?set MQTT_HOST in .env}"
+      MQTT_PORT: "${MQTT_PORT:-1883}"
+      MQTT_USER: "${MQTT_USER:-}"
+      MQTT_PASSWORD: "${MQTT_PASSWORD:-}"
+      MQTT_PREFIX: "${MQTT_PREFIX:-cyble2mqtt}"
+      DISCOVERY_PREFIX: "${DISCOVERY_PREFIX:-homeassistant}"
+      # 1 also keeps the raw IQ of every frame from the module in /data/iq/
+      # (grows the volume quickly). Default 0.
+      SAVE_IQ: "${SAVE_IQ:-0}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      TZ: "${TZ:-Europe/Paris}"
