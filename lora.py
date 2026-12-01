@@ -1,0 +1,210 @@
+"""LoRa frame sent by a Cyble G3-ITR module ~24-40 s before each Homerider transmission.
+
+Radio: LoRa SF12, 125 kHz, sync word 0x12 (private network, not LoRaWAN), explicit header,
+coding rate 4/5, payload CRC, low data rate optimisation. Seen on 867.7 MHz; every EU868 LoRa channel
+(867.1-868.5 MHz) is tried, the one where the preamble stands out is decoded.
+Payload: 65 bytes, not encrypted. Fields checked against the utility's published readings:
+  1-2   manufacturer 53 22 (HRS)
+  3-8   module address
+  14    high nibble: transmission counter
+  22-25 meter reading at midnight, litres, little-endian
+  26    hour of the transmission (8 or 20)
+  27-29 consumption of the previous day, litres, little-endian
+"""
+import struct
+
+import numpy as np
+
+BW = 125e3
+SF = 12
+N = 2 ** SF
+OS = 2
+FS2 = BW * OS
+NS = N * OS
+_t = np.arange(NS) / FS2
+UP = np.exp(1j * np.pi * BW * (_t ** 2 / (N / BW) - _t))
+DOWN = np.conj(UP)
+CHANNELS = [867.1e6, 867.3e6, 867.5e6, 867.7e6, 867.9e6, 868.1e6, 868.3e6, 868.5e6]
+MIN_SCORE = 30           # dechirped peak / mean on the preamble; noise and FSK stay below ~10
+
+
+def _whitening():
+    s, out = 0xFF, []
+    for _ in range(256):
+        out.append(s)
+        s = ((s << 1) | (((s >> 7) ^ (s >> 5) ^ (s >> 4) ^ (s >> 3)) & 1)) & 0xFF
+    return out
+
+
+WHITE = _whitening()
+
+
+def _channel(X, fr, f_off, rate):
+    """From the spectrum X of the burst: channel at f_off brought to 0 Hz, resampled to 2 x BW."""
+    sel = np.abs(fr - f_off) < FS2 / 2
+    if not sel.any():
+        return None
+    M = int(round(len(X) * FS2 / rate))
+    Y = np.zeros(M, complex)
+    Y[np.round((fr[sel] - f_off) / rate * len(X)).astype(int) % M] = X[sel]
+    return np.fft.ifft(Y)
+
+
+def _score(y):
+    """How much the channel looks like a LoRa SF12 preamble: best dechirped peak / mean over the burst."""
+    best = 0.0
+    for k in range(0, len(y) // NS - 1, 2):
+        g = _fold(np.abs(np.fft.fft(y[k * NS:(k + 1) * NS] * DOWN)))
+        best = max(best, float(g.max() / g.mean()))
+    return best
+
+
+def _fold(F):
+    return F[:len(F) // 2] + F[len(F) // 2:]
+
+
+def _bin(seg, ref, pad=1):
+    return np.argmax(_fold(np.abs(np.fft.fft(seg * ref, NS * pad)))) / pad
+
+
+def demodulate(y):
+    """Preamble (up-chirps) and 2.25 down-chirps give the frequency and timing offsets; then data symbols."""
+    nwin = len(y) // NS
+    if nwin < 20:
+        return None
+
+    def down_power(o, k):
+        return np.abs(np.fft.fft(y[o + k * NS:o + (k + 1) * NS] * UP)).max()
+
+    o = max(range(0, NS, 64), key=lambda o: max(down_power(o, k) for k in range(nwin - 1)))
+    dn = [down_power(o, k) for k in range(nwin - 1)]
+    k_dn = int(np.argmax(dn))
+    if k_dn < 8:
+        return None
+    up_bin = np.mean([_bin(y[o + k * NS:o + (k + 1) * NS], DOWN, 16) for k in range(max(k_dn - 12, 1), k_dn - 4)])
+    dn_bin = _bin(y[o + k_dn * NS:o + (k_dn + 1) * NS], UP, 16)
+    cfo = ((up_bin + dn_bin) / 2) % N
+    sto = ((dn_bin - up_bin) / 2 + N / 2) % N - N / 2
+    z = y * np.exp(-2j * np.pi * cfo * BW / N / FS2 * np.arange(len(y)))
+    g0 = o + int(round(sto * OS))
+    dn = [np.abs(np.fft.fft(z[g0 + k * NS:g0 + (k + 1) * NS] * UP)).max()
+          if 0 <= g0 + k * NS and g0 + (k + 1) * NS <= len(z) else 0 for k in range(nwin)]
+    k_sfd = next(k for k in range(nwin) if dn[k] > 0.5 * max(dn))
+    d0 = g0 + k_sfd * NS + int(2.25 * NS)
+    syms = []
+    while d0 + (len(syms) + 1) * NS <= len(z):
+        s = d0 + len(syms) * NS
+        syms.append(int(np.argmax(_fold(np.abs(np.fft.fft(z[s:s + NS] * DOWN))))))
+    return syms
+
+
+def _bits(v, n):
+    return [(v >> (n - 1 - i)) & 1 for i in range(n)]
+
+
+def _int(b):
+    v = 0
+    for x in b:
+        v = (v << 1) | x
+    return v
+
+
+def _deinterleave(block, sf_app, cw_len):
+    inter = [_bits(v, sf_app) for v in block]
+    de = [[0] * cw_len for _ in range(sf_app)]
+    for i in range(cw_len):
+        for j in range(sf_app):
+            de[(i - j - 1) % sf_app][i] = inter[i][j]
+    return [_int(r) for r in de]
+
+
+def _enc(n, cw_len):
+    d = _bits(n, 4)
+    if cw_len == 5:
+        return _int([d[3], d[2], d[1], d[0], d[0] ^ d[1] ^ d[2] ^ d[3]])
+    full = [d[3], d[2], d[1], d[0], d[3] ^ d[2] ^ d[1], d[2] ^ d[1] ^ d[0], d[3] ^ d[2] ^ d[0], d[3] ^ d[1] ^ d[0]]
+    return _int(full[:cw_len])
+
+
+def _hamming(cw, cw_len):
+    return min(range(16), key=lambda n: bin(_enc(n, cw_len) ^ cw).count("1"))
+
+
+def _crc16(data):
+    c = 0
+    for b in data:
+        c ^= b << 8
+        for _ in range(8):
+            c = ((c << 1) ^ 0x1021) & 0xFFFF if c & 0x8000 else (c << 1) & 0xFFFF
+    return c
+
+
+def decode_symbols(syms):
+    """Symbols -> (payload, crc_ok). With low data rate optimisation every symbol carries SF-2 bits."""
+    v = [int(round((s - 1) / 4)) % (N // 4) for s in syms]
+    g = [x ^ (x >> 1) for x in v]
+    if len(g) < 8:
+        return None
+    nib = [_hamming(c, 8) for c in _deinterleave(g[:8], SF - 2, 8)]
+    length, cr, has_crc = (nib[0] << 4) | nib[1], nib[2] >> 1, nib[2] & 1
+    if not 1 <= cr <= 4:
+        return None
+    nibs, i, cwl = nib[5:], 8, cr + 4
+    while i + cwl <= len(g):
+        nibs += [_hamming(c, cwl) for c in _deinterleave(g[i:i + cwl], SF - 2, cwl)]
+        i += cwl
+    by = [(nibs[2 * k + 1] << 4) | nibs[2 * k] for k in range(len(nibs) // 2)]
+    if length < 3 or len(by) < length + 2 * has_crc:
+        return None
+    pay = bytes(b ^ WHITE[k] for k, b in enumerate(by[:length]))
+    ok = None
+    if has_crc:
+        ok = (by[length] | (by[length + 1] << 8)) == (_crc16(pay[:-2]) ^ pay[-1] ^ (pay[-2] << 8))
+    return pay, ok
+
+
+def decode(iq_u8, centre_hz, rate):
+    """iq_u8: .cu8 samples of a burst, centre_hz: tuning frequency of the dongle.
+
+    Returns (payload, crc_ok, channel_hz) or None.
+    """
+    raw = iq_u8.astype(np.float32) - 127.5
+    x = raw[0::2] + 1j * raw[1::2]
+    X = np.fft.fft(x)
+    fr = np.fft.fftfreq(len(x), 1 / rate)
+    best = None
+    for ch in CHANNELS:
+        y = _channel(X, fr, ch - centre_hz, rate)
+        if y is None:
+            continue                                 # channel outside the received band
+        sc = _score(y)
+        if best is None or sc > best[0]:
+            best = (sc, ch, y)
+    if best is None or best[0] < MIN_SCORE:
+        return None
+    syms = demodulate(best[2])
+    res = decode_symbols(syms) if syms else None
+    return (res[0], res[1], best[1]) if res else None
+
+
+def read_reading(p):
+    """Meter reading fields of a Homerider LoRa payload, or None if it is not that frame type."""
+    if len(p) != 65 or p[1:3] != b"\x53\x22" or p[0] != 0x0E:
+        return None
+    if p[20:22] != b"\x04\x20":                    # another, rarer frame type lacks these fields
+        return None
+    r = {
+        "meter": p[3:9].hex(),
+        "counter": p[14] >> 4,
+        "index_l": struct.unpack("<I", p[22:26])[0],
+        "hour": p[26],
+        "yesterday_l": int.from_bytes(p[27:30], "little"),
+    }
+    # Hypotheses (not confirmed against a reference), kept separate so the solid fields stay clean.
+    # Bytes 30-33 are two LE16 values; byte 38 is the newest of a sliding 3-day history (~10-11 range).
+    r["guess"] = {
+        "night_flow": int.from_bytes(p[30:32], "little"),       # a daily night-time flow figure?
+        "night_time_s": int.from_bytes(p[32:34], "little"),     # time of that measurement, s after midnight (~02:40)?
+        "temperature_dc": p[38],                                # temperature in 0.1 °C (freeze watch)?
+    }
+    return r
