@@ -1,0 +1,540 @@
+#!/usr/bin/env python3
+"""cyble2mqtt: listens to an Itron Cyble G3-ITR module (Homerider, 868 MHz) with an RTL-SDR dongle
+and publishes its transmissions to MQTT, with Home Assistant discovery.
+
+Only frames from the configured module are published and stored: other meters are ignored.
+Configured with environment variables (see README.md), or /data/options.json as a Home Assistant app.
+"""
+import concurrent.futures
+import datetime as dt
+import json
+import logging
+import multiprocessing
+import os
+import queue
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+import numpy as np
+
+import homerider
+import lora
+
+VERSION = "0.1.0"
+NFFT, SEGS = 1024, 32
+BLOCK = NFFT * SEGS                     # samples per block (≈ 14 ms at 2.4 MS/s)
+WIN = np.hanning(NFFT).astype(np.float32)
+LEARN_BLOCKS = 64
+log = logging.getLogger("cyble2mqtt")
+
+
+# --- configuration ----------------------------------------------------------------------------
+def config():
+    opts = {}
+    if os.path.exists("/data/options.json"):        # Home Assistant app
+        try:
+            opts = {k.upper(): v for k, v in json.load(open("/data/options.json")).items()}
+        except (OSError, ValueError):
+            pass
+
+    def get(k, d=""):
+        v = opts.get(k, os.environ.get(k, d))
+        return d if v in (None, "") else v
+
+    addr = "".join(c for c in str(get("METER")).lower() if c in "0123456789abcdef")
+    if len(addr) == 16 and addr.startswith("5322"):  # full label: manufacturer code + address
+        addr = addr[4:]
+    if len(addr) != 12:
+        sys.exit("METER: module address expected (12 hex digits, e.g. 1234 5678 9ABC, printed on the label)")
+    c = {
+        "meter": addr,
+        "mqtt_host": get("MQTT_HOST"), "mqtt_port": int(get("MQTT_PORT", 1883)),
+        "mqtt_user": get("MQTT_USER"), "mqtt_password": get("MQTT_PASSWORD"),
+        "prefix": get("MQTT_PREFIX", "cyble2mqtt"), "discovery": get("DISCOVERY_PREFIX", "homeassistant"),
+        "freq": float(get("RTL_FREQ", 868.0e6)), "rate": float(get("RTL_RATE", 2.4e6)),
+        "gain": float(get("RTL_GAIN", 32.8)), "ppm": int(get("RTL_PPM", 0)), "device": str(get("RTL_DEVICE", "0")),
+        "threshold": float(get("THRESHOLD_DB", 6.0)),
+        "data": get("DATA_DIR", "/data"), "save_iq": str(get("SAVE_IQ", "0")).lower() in ("1", "true", "yes"),
+        "silence_h": float(get("SILENCE_MAX_H", 13)),
+        "input": get("INPUT"), "input_start": get("INPUT_START"),
+        "workers": int(get("DECODE_WORKERS", 1)),
+    }
+    if not c["mqtt_host"] and os.environ.get("SUPERVISOR_TOKEN"):   # app: broker credentials provided
+        try:
+            req = urllib.request.Request("http://supervisor/services/mqtt",
+                                         headers={"Authorization": "Bearer " + os.environ["SUPERVISOR_TOKEN"]})
+            m = json.load(urllib.request.urlopen(req, timeout=10))["data"]
+            c.update(mqtt_host=m["host"], mqtt_port=int(m["port"]), mqtt_user=m.get("username", ""),
+                     mqtt_password=m.get("password", ""))
+        except Exception as e:                       # noqa: BLE001
+            log.warning("no MQTT broker from the supervisor: %s", e)
+    return c
+
+
+# --- MQTT -------------------------------------------------------------------------------------
+class Output:
+    """Publishes to MQTT (or to the log when no broker is configured)."""
+
+    def __init__(self, c):
+        self.c, self.base = c, f"{c['prefix']}/{c['meter']}"
+        self.client = None
+        if not c["mqtt_host"]:
+            log.warning("MQTT_HOST is empty: messages are only written to the log")
+            return
+        import paho.mqtt.client as mqtt
+        cl = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"cyble2mqtt-{c['meter']}")
+        if c["mqtt_user"]:
+            cl.username_pw_set(c["mqtt_user"], c["mqtt_password"])
+        cl.will_set(f"{self.base}/availability", "offline", retain=True)
+        cl.on_connect = lambda *a: self._connected()
+        cl.reconnect_delay_set(1, 60)
+        cl.connect_async(c["mqtt_host"], c["mqtt_port"], keepalive=60)
+        cl.loop_start()
+        self.client = cl
+
+    def pub(self, topic, payload, retain=True):
+        if not isinstance(payload, str):
+            payload = json.dumps(payload, ensure_ascii=False)
+        if self.client:
+            self.client.publish(topic, payload, qos=1, retain=retain)
+        log.info("MQTT %s %s", topic, payload if len(payload) < 300 else payload[:300] + "…")
+
+    def _connected(self):
+        log.info("connected to broker %s:%s", self.c["mqtt_host"], self.c["mqtt_port"])
+        self.announce()
+        self.pub(f"{self.base}/availability", "online")
+
+    def _device(self):
+        a = self.c["meter"]
+        return {"identifiers": [f"cyble_{a}"], "name": "Water meter",
+                "manufacturer": "Itron", "model": "Cyble G3-ITR (Homerider)",
+                "serial_number": " ".join([a[0:4], a[4:8], a[8:12]]).upper(), "sw_version": f"cyble2mqtt {VERSION}"}
+
+    def _entity(self, comp, obj, conf):
+        a = self.c["meter"]
+        conf = {"unique_id": f"cyble_{a}_{obj}", "object_id": f"water_meter_{obj}", "device": self._device(),
+                "availability_topic": f"{self.base}/availability",
+                "origin": {"name": "cyble2mqtt", "sw_version": VERSION}, **conf}
+        self.pub(f"{self.c['discovery']}/{comp}/cyble_{a}/{obj}/config", conf)
+
+    def announce(self):
+        st = f"{self.base}/state"
+        self._entity("sensor", "last_transmission", {"name": "Last transmission", "state_topic": st,
+                     "value_template": "{{ value_json.last_transmission }}", "device_class": "timestamp"})
+        self._entity("sensor", "signal", {"name": "Signal", "state_topic": st, "unit_of_measurement": "dB",
+                     "value_template": "{{ value_json.signal }}", "state_class": "measurement",
+                     "entity_category": "diagnostic", "icon": "mdi:signal"})
+        self._entity("sensor", "transmission_counter", {"name": "Transmission counter", "state_topic": st,
+                     "value_template": "{{ value_json.transmission_counter }}", "entity_category": "diagnostic",
+                     "icon": "mdi:counter"})
+        self._entity("sensor", "radio_path", {"name": "Radio path", "state_topic": st,
+                     "value_template": "{{ value_json.radio_path }}", "entity_category": "diagnostic",
+                     "icon": "mdi:access-point-network"})
+        self._entity("sensor", "frame_type", {"name": "Frame type", "state_topic": st,
+                     "value_template": "{{ value_json.frame_type }}", "entity_category": "diagnostic",
+                     "json_attributes_topic": f"{self.base}/frame", "icon": "mdi:file-code-outline"})
+        self._entity("binary_sensor", "silent", {"name": "Module silent", "state_topic": f"{self.base}/silent",
+                     "device_class": "problem", "payload_on": "ON", "payload_off": "OFF"})
+        rd = f"{self.base}/reading"                  # from the LoRa frame: reading at midnight
+        self._entity("sensor", "index", {"name": "Index", "state_topic": rd,
+                     "value_template": "{{ value_json.index_l }}", "unit_of_measurement": "L",
+                     "device_class": "water", "state_class": "total_increasing", "icon": "mdi:water"})
+        self._entity("sensor", "yesterday", {"name": "Consumption yesterday", "state_topic": rd,
+                     "value_template": "{{ value_json.yesterday_l }}", "unit_of_measurement": "L",
+                     "device_class": "water", "icon": "mdi:water-outline"})
+        self._entity("sensor", "index_time", {"name": "Index date", "state_topic": rd,
+                     "value_template": "{{ value_json.index_time }}", "device_class": "timestamp",
+                     "entity_category": "diagnostic"})
+        # Unconfirmed hypotheses, published as diagnostics to confirm (or drop) over a few weeks.
+        self._entity("sensor", "guess_temperature", {"name": "Temperature (hypothesis)", "state_topic": rd,
+                     "value_template": "{{ value_json.guess_temperature_c }}", "unit_of_measurement": "°C",
+                     "device_class": "temperature", "entity_category": "diagnostic", "enabled_by_default": False,
+                     "icon": "mdi:thermometer-water"})
+        self._entity("sensor", "guess_flow", {"name": "Flow figure (hypothesis)", "state_topic": rd,
+                     "value_template": "{{ value_json.guess_flow }}", "entity_category": "diagnostic",
+                     "enabled_by_default": False, "icon": "mdi:water-percent"})
+        self._entity("sensor", "guess_night_time", {"name": "Night measurement time (hypothesis)", "state_topic": rd,
+                     "value_template": "{{ value_json.guess_night_time }}", "device_class": "timestamp",
+                     "entity_category": "diagnostic", "enabled_by_default": False})
+
+    def close(self):
+        if self.client:
+            self.pub(f"{self.base}/availability", "offline")
+            time.sleep(0.5)
+            self.client.loop_stop()
+            self.client.disconnect()
+
+
+# --- radio source -----------------------------------------------------------------------------
+def reader(c, q, stop):
+    """Reads IQ blocks (dongle or file) in a separate thread, so no samples are lost while decoding.
+    Each block is timestamped (wall clock, or reconstructed for a file)."""
+    nb = BLOCK * 2
+    proc = None
+    if c["input"]:
+        src = sys.stdin.buffer if c["input"] == "-" else open(c["input"], "rb")
+        t0 = dt.datetime.fromisoformat(c["input_start"]).timestamp() if c["input_start"] else time.time()
+    else:
+        if not shutil.which("rtl_sdr"):
+            sys.exit("rtl_sdr not found")
+        cmd = ["rtl_sdr", "-d", c["device"], "-f", str(int(c["freq"])), "-s", str(int(c["rate"])), "-g", str(c["gain"])]
+        if c["ppm"]:
+            cmd += ["-p", str(c["ppm"])]
+        proc = subprocess.Popen(cmd + ["-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        src = proc.stdout
+    n = dropped = 0
+    try:
+        while not stop.is_set():
+            data = src.read(nb)
+            if len(data) < nb:
+                break
+            ts = t0 + n * BLOCK / c["rate"] if c["input"] else time.time()
+            n += 1
+            item = (ts, np.frombuffer(data, dtype=np.uint8))
+            if c["input"]:
+                q.put(item)                          # replay: never drop, just wait
+                continue
+            try:
+                q.put_nowait(item)                   # live: keep reading the dongle, whatever happens
+            except queue.Full:
+                dropped += 1
+                if dropped % 100 == 1:
+                    log.warning("CPU too slow: %d blocks of samples dropped so far (frames may be lost)", dropped)
+    finally:
+        q.put(None)
+        if proc:
+            proc.terminate()
+
+
+# --- burst detection --------------------------------------------------------------------------
+def psd(raw):
+    x = raw.astype(np.float32) - 127.5
+    iq = (x[0::2] + 1j * x[1::2]).reshape(SEGS, NFFT) * WIN
+    return np.fft.fftshift(np.abs(np.fft.fft(iq, axis=1)) ** 2, axes=1).mean(axis=0)
+
+
+def smooth(v, n):
+    return np.convolve(v, np.ones(n, dtype=v.dtype) / n, mode="same")
+
+
+def detector(c, q_blocks, q_bursts):
+    """Splits the stream into bursts (same logic as capture_868.py) and passes on Homerider candidates."""
+    block_s = BLOCK / c["rate"]
+    bin_hz = c["rate"] / NFFT
+    freqs = c["freq"] + (np.arange(NFFT) - NFFT // 2) * bin_hz
+    dc = slice(NFFT // 2 - 3, NFFT // 2 + 4)
+    floor, learn, pre, b, idx = None, [], None, None, 0
+    while True:
+        item = q_blocks.get()
+        if item is None:
+            break
+        ts, raw = item
+        idx += 1
+        p = psd(raw)
+        if floor is None:
+            learn.append(p)
+            if len(learn) == LEARN_BLOCKS:
+                floor, learn = np.median(learn, axis=0), []
+            continue
+        ratio = p / floor
+        ratio[dc] = 1
+        trig = (10 * np.log10(smooth(ratio, 16)).max() > c["threshold"]
+                or 10 * np.log10(ratio.max()) > c["threshold"] + 6)
+        if b is None:
+            if trig:
+                b = {"t0": pre[0] if pre else ts, "i0": idx - (1 if pre else 0), "blocks": [pre[1]] if pre else [],
+                     "hot": 0, "quiet": 0, "acc": np.zeros(NFFT)}
+                pre = None
+            else:
+                floor = 0.99 * floor + 0.01 * p
+                pre = (ts, raw)
+        if b is not None:
+            b["blocks"].append(raw)
+            if trig:
+                b["hot"] += 1
+                b["quiet"] = 0
+                b["acc"] += p
+            else:
+                b["quiet"] += 1
+            too_long = len(b["blocks"]) * block_s > 10
+            if b["quiet"] > 2 or too_long:
+                if b["hot"]:
+                    ex = 10 * np.log10(smooth(b["acc"] / b["hot"], 4) / smooth(floor, 4))
+                    ex[dc] = 0
+                    k = int(np.argmax(ex))
+                    lim = max(3.0, ex[k] - 10)
+                    lo = hi = k
+                    while lo > 0 and ex[lo - 1] > lim:
+                        lo -= 1
+                    while hi < NFFT - 1 and ex[hi + 1] > lim:
+                        hi += 1
+                    centre = (freqs[lo] + freqs[hi]) / 2
+                    duration = b["hot"] * block_s
+                    log.debug("burst %.4f MHz, %.3f s, +%.1f dB", centre / 1e6, duration, ex[k])
+                    homerider_like = 868.0e6 < centre < 868.7e6 and 0.2 <= duration <= 3.5
+                    lora_like = 3.0 <= duration <= 3.6       # LoRa SF12 frame, whatever the centre found
+                    if homerider_like or lora_like:
+                        burst = {"t0": b["t0"], "i0": b["i0"], "n": len(b["blocks"]), "centre": centre,
+                                      "level": round(float(ex[k]), 1), "duration": duration,
+                                      "homerider": homerider_like, "lora": lora_like,
+                                      "iq": np.concatenate(b["blocks"])}
+                        try:
+                            q_bursts.put(burst, block=bool(c["input"]))
+                        except queue.Full:
+                            log.warning("decoding too slow: burst at %.4f MHz dropped (%d waiting)",
+                                        centre / 1e6, q_bursts.qsize())
+                b = None
+                if too_long:
+                    floor = None
+    q_bursts.put(None)
+
+
+# --- decoding and transmissions ---------------------------------------------------------------
+class Decoder:
+    def __init__(self, c, output, pool=None):
+        self.c, self.out, self.pool = c, output, pool
+        os.makedirs(c["data"], exist_ok=True)
+        self.p_state = os.path.join(c["data"], "state.json")
+        try:
+            self.state = json.load(open(self.p_state))
+        except (OSError, ValueError):
+            self.state = {}
+        self.pending = None          # undecoded burst, maybe the first half of a split frame
+        self.transmission = None     # current transmission (direct frame + relayed copy, ~4 s apart)
+        self.start = None
+        self.silent = None
+        self.t_burst = (dt.datetime.fromisoformat(c["input_start"]).timestamp()
+                        if c["input"] and c["input_start"] else time.time())
+
+    def now(self):
+        # replayed file: time is that of the last processed burst (the detector reads much faster)
+        return self.t_burst if self.c["input"] else time.time()
+
+    def burst(self, s):
+        self.t_burst = s["t0"]
+        if s.get("lora") and self._lora(s):
+            return
+        if not s.get("homerider", True):
+            return
+        res = self._decode(s["iq"], s["centre"])
+        log.debug("decoding %.4f MHz: %s", s["centre"] / 1e6,
+                  "nothing" if res is None else f"{len(res[0])} bytes, complete={res[2]}")
+        if res is None or not res[2]:
+            a = self.pending
+            if a and abs(a["centre"] - s["centre"]) < 20e3 and 0 <= s["i0"] - (a["i0"] + a["n"]) <= int(1.0 * self.c["rate"] / BLOCK):
+                gap = (s["i0"] - (a["i0"] + a["n"])) * BLOCK * 2
+                iq = np.concatenate([a["iq"], np.full(gap, 127, np.uint8), s["iq"]])
+                r2 = self._decode(iq, a["centre"])
+                if r2 and r2[2]:
+                    log.debug("frame rebuilt from two bursts")
+                    s = {**a, "iq": iq, "level": max(a["level"], s["level"])}
+                    res = r2
+            if res is None or not res[2]:
+                self.pending = s
+                return
+        self.pending = None
+        raw, _, _, blocks = res
+        h = homerider.read_header(raw)
+        if not h or h["meter"] != self.c["meter"]:
+            return                                   # frame from another meter: ignored
+        self._frame(s, raw, h, blocks)
+
+    def _lora(self, s):
+        """LoRa frame of the module: meter reading at midnight and consumption of the previous day."""
+        try:
+            res = self._run(lora.decode, s["iq"], self.c["freq"], self.c["rate"])
+        except Exception:                            # noqa: BLE001
+            log.exception("LoRa decoding failed")
+            return False
+        if not res:
+            return False
+        payload, crc_ok, channel = res
+        rd = lora.read_reading(payload) if crc_ok else None
+        log.debug("LoRa frame on %.1f MHz: crc %s, %s", channel / 1e6, crc_ok, "reading" if rd else "other")
+        if not rd:
+            return payload is not None and crc_ok       # a valid LoRa frame of another kind: nothing else to try
+        if rd["meter"] != self.c["meter"]:
+            return True                              # another meter: ignored
+        when = dt.datetime.fromtimestamp(s["t0"]).astimezone()
+        midnight = when.replace(hour=0, minute=0, second=0, microsecond=0)
+        g = rd["guess"]
+        midnight_time = midnight + dt.timedelta(seconds=min(g["night_time_s"], 86399))
+        reading = {"index_l": rd["index_l"], "index_time": midnight.isoformat(timespec="seconds"),
+                   "yesterday_l": rd["yesterday_l"], "received": when.isoformat(timespec="seconds"),
+                   "counter": rd["counter"], "level": s["level"], "channel_mhz": round(channel / 1e6, 1),
+                   # unconfirmed hypotheses (see lora.read_reading); exposed as diagnostics to verify over time
+                   "guess_flow": g["night_flow"], "guess_temperature_c": round(g["temperature_dc"] / 10, 1),
+                   "guess_night_time": midnight_time.isoformat(timespec="seconds")}
+        log.info("LoRa reading from the meter: %s L at %s, %s L the day before",
+                 rd["index_l"], reading["index_time"], rd["yesterday_l"])
+        with open(os.path.join(self.c["data"], "frames.jsonl"), "a") as f:
+            f.write(json.dumps({"t": when.isoformat(timespec="milliseconds"), "path": "lora",
+                                "channel_mhz": round(channel / 1e6, 1),
+                                "level": s["level"], "hex": payload.hex()}) + "\n")
+        if self.c["save_iq"]:
+            d = os.path.join(self.c["data"], "iq")
+            os.makedirs(d, exist_ok=True)
+            s["iq"].tofile(os.path.join(d, f"{when:%Y%m%d-%H%M%S}_lora_{self.c['rate'] / 1e3:g}k.cu8"))
+        old = self.state.get("reading")
+        if old and rd["index_l"] < old["index_l"]:
+            log.warning("reading went down (%s -> %s L): published anyway", old["index_l"], rd["index_l"])
+        self.out.pub(f"{self.out.base}/reading", reading)
+        self.state["reading"] = reading
+        self.state["last"] = max(self.state.get("last") or 0, s["t0"])
+        self._save()
+        return True
+
+    def _run(self, fn, *args):
+        """Heavy decoding runs in a separate process: the burst detector keeps a CPU core and the
+        interpreter lock for itself, so the dongle is read in time even on a small machine."""
+        if not self.pool:
+            return fn(*args)
+        try:
+            return self.pool.submit(fn, *args).result()
+        except concurrent.futures.process.BrokenProcessPool:
+            log.error("decoding process died, restarting it")
+            self.pool = new_pool(self.c["workers"])
+            return self.pool.submit(fn, *args).result()
+
+    def _save(self):
+        try:
+            json.dump(self.state, open(self.p_state, "w"))
+        except OSError:
+            log.warning("cannot write %s", self.p_state)
+
+    def _decode(self, iq, centre):
+        try:
+            return self._run(homerider.decode, iq, centre - self.c["freq"], self.c["rate"])
+        except Exception:                            # noqa: BLE001
+            log.exception("decoding failed")
+            return None
+
+    def _frame(self, s, raw, h, blocks):
+        when = dt.datetime.fromtimestamp(s["t0"]).astimezone()
+        path = "relay" if h["relayed"] else "direct"
+        log.info("frame from the meter: %s, %s, %.1f dB, transmission #%X, blocks %s",
+                 when.isoformat(timespec="seconds"), path, s["level"], h["counter"], blocks)
+        with open(os.path.join(self.c["data"], "frames.jsonl"), "a") as f:
+            f.write(json.dumps({"t": when.isoformat(timespec="milliseconds"), "path": path,
+                                "repeater": h["repeater"], "level": s["level"], "blocks": blocks,
+                                "hex": raw.hex()}) + "\n")
+        if self.c["save_iq"]:
+            d = os.path.join(self.c["data"], "iq")
+            os.makedirs(d, exist_ok=True)
+            s["iq"].tofile(os.path.join(d, f"{when:%Y%m%d-%H%M%S}_{path}_{s['centre'] / 1e6:.4f}M_{self.c['rate'] / 1e3:g}k.cu8"))
+        e = self.transmission
+        prev = e and (e["direct"] or e["relay"])
+        if e is None or s["t0"] - e["t0"] > 60 or prev["h"]["counter"] != h["counter"]:
+            if e:
+                self._publish()
+            e = self.transmission = {"t0": s["t0"], "direct": None, "relay": None}
+        bad = blocks.count("x")
+        old = e[path]
+        if old is None or bad < old["bad"]:          # keep the best copy if the same path is heard twice
+            e[path] = {"level": s["level"], "raw": raw, "h": h, "blocks": blocks, "bad": bad}
+
+    def _publish(self):
+        e, self.transmission = self.transmission, None
+        d, r = e["direct"], e["relay"]
+        ref = d or r
+        path = " + ".join(k for k in ("direct", "relay") if e[k])
+        # content: the copy with the fewest wrong blocks (the relayed copy is identical beyond the header)
+        best = min((x for x in (d, r) if x), key=lambda x: x["bad"])
+        ftype = homerider.frame_type(best["h"]["payload"]) if not best["bad"] else "damaged"
+        when = dt.datetime.fromtimestamp(e["t0"]).astimezone().isoformat(timespec="seconds")
+        state = {"last_transmission": when, "signal": d["level"] if d else None,
+                 "signal_relay": r["level"] if r else None, "transmission_counter": ref["h"]["counter"],
+                 "radio_path": path, "frame_type": ftype}
+        base = self.out.base
+        self.out.pub(f"{base}/state", state)
+        self.out.pub(f"{base}/frame", {"direct": d["raw"].hex() if d else None,
+                                       "relayed": r["raw"].hex() if r else None,
+                                       "direct_blocks": d["blocks"] if d else None,
+                                       "relayed_blocks": r["blocks"] if r else None,
+                                       "repeater": r["h"]["repeater"] if r else None, "time": when})
+        self.state.update(last=max(self.state.get("last") or 0, e["t0"]), published=state)
+        self._save()
+        self.check(force=True)
+
+    def check(self, force=False):
+        """Closes the current transmission after 20 s and updates the "module silent" alert."""
+        now = self.now()
+        if self.start is None:
+            self.start = now
+        if self.transmission and now - self.transmission["t0"] > 20:
+            self._publish()
+            return
+        since = self.state.get("last") or self.start
+        silent = "ON" if now - since > self.c["silence_h"] * 3600 else "OFF"
+        if force or silent != self.silent:
+            self.silent = silent
+            self.out.pub(f"{self.out.base}/silent", silent)
+
+    def republish(self):
+        """On startup, publishes the last known state again (in case the broker lost retained messages)."""
+        if self.state.get("published"):
+            self.out.pub(f"{self.out.base}/state", self.state["published"])
+        if self.state.get("reading"):
+            self.out.pub(f"{self.out.base}/reading", self.state["reading"])
+
+
+def new_pool(workers):
+    if workers <= 0:
+        return None
+    return concurrent.futures.ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
+
+
+def main():
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
+    c = config()
+    log.info("cyble2mqtt %s: module %s, %.3f MHz, %.1f MS/s, gain %s", VERSION, c["meter"], c["freq"] / 1e6,
+             c["rate"] / 1e6, c["gain"])
+    if abs(c["rate"] / homerider.FS - round(c["rate"] / homerider.FS)) > 1e-6:
+        sys.exit("RTL_RATE must be a multiple of 600 kHz (1.2 / 1.8 / 2.4 MS/s)")
+    f0, f1 = c["freq"] - c["rate"] / 2, c["freq"] + c["rate"] / 2
+    if not (f0 < 868.05e6 and f1 > 868.6e6):
+        log.warning("the received band (%.2f-%.2f MHz) does not cover 868.05-868.60 MHz", f0 / 1e6, f1 / 1e6)
+    pool = new_pool(c["workers"])                 # started before the threads
+    output = Output(c)
+    dec = Decoder(c, output, pool)
+    dec.republish()
+    stop = threading.Event()
+    q_blocks = queue.Queue(maxsize=3000)        # ~40 s of headroom at 2.4 MS/s
+    q_bursts = queue.Queue(maxsize=16)          # ~250 MB at most; further bursts are dropped (and logged)
+    signal.signal(signal.SIGTERM, lambda *a: stop.set())
+    threading.Thread(target=reader, args=(c, q_blocks, stop), daemon=True).start()
+    threading.Thread(target=detector, args=(c, q_blocks, q_bursts), daemon=True).start()
+    code = 0
+    try:
+        while True:
+            try:
+                s = q_bursts.get(timeout=1)
+            except queue.Empty:
+                if stop.is_set():
+                    break
+                dec.check()
+                continue
+            if s is None:
+                if not c["input"]:
+                    log.error("the RTL-SDR dongle stopped sending data")
+                    code = 1
+                break
+            dec.burst(s)
+            dec.check()
+    except KeyboardInterrupt:
+        pass
+    if dec.transmission:
+        dec._publish()
+    output.close()
+    if dec.pool:
+        dec.pool.shutdown(cancel_futures=True)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()
