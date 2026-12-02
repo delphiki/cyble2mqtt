@@ -22,6 +22,7 @@ import urllib.request
 
 import numpy as np
 
+import hastats
 import homerider
 import lora
 
@@ -63,6 +64,9 @@ def config():
         "silence_h": float(get("SILENCE_MAX_H", 13)),
         "input": get("INPUT"), "input_start": get("INPUT_START"),
         "workers": int(get("DECODE_WORKERS", 1)),
+        # Optional: push the index to Home Assistant statistics, dated on the real day (see hastats.py).
+        "ha_url": get("HA_URL"), "ha_token": get("HA_TOKEN"),
+        "ha_unit": get("HA_UNIT", "L"), "ha_statistic": get("HA_STATISTIC"),
     }
     if not c["mqtt_host"] and os.environ.get("SUPERVISOR_TOKEN"):   # app: broker credentials provided
         try:
@@ -309,6 +313,7 @@ class Decoder:
             self.state = json.load(open(self.p_state))
         except (OSError, ValueError):
             self.state = {}
+        self.hastats = hastats.HAStats(c) if c.get("ha_url") and c.get("ha_token") else None
         self.pending = None          # undecoded burst, maybe the first half of a split frame
         self.transmission = None     # current transmission (direct frame + relayed copy, ~4 s apart)
         self.start = None
@@ -392,7 +397,16 @@ class Decoder:
         self.state["reading"] = reading
         self.state["last"] = max(self.state.get("last") or 0, s["t0"])
         self._save()
+        if self.hastats:                                 # off the decode loop: a slow broker must not stall capture
+            threading.Thread(target=self._push_stat, args=(reading,), daemon=True).start()
         return True
+
+    def _push_stat(self, reading):
+        try:
+            self.hastats.push_reading(reading)
+            log.info("pushed the index to Home Assistant statistics (%s)", self.hastats.sid)
+        except Exception as e:                           # noqa: BLE001
+            log.warning("Home Assistant statistics push failed: %s", e)
 
     def _run(self, fn, *args):
         """Heavy decoding runs in a separate process: the burst detector keeps a CPU core and the
