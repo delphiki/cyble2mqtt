@@ -1,0 +1,180 @@
+"""Tests for the Home Assistant statistics push (python3 -m unittest discover -s tests)."""
+import datetime as dt
+import json
+import os
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.join(os.path.dirname(__file__), "..")))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
+
+import hastats  # noqa: E402
+import synth  # noqa: E402
+
+
+def _server_frame(text):
+    """A server-side (unmasked) text frame, the mirror of hastats.encode_frame."""
+    b = text.encode()
+    n = len(b)
+    hdr = bytearray([0x81])
+    if n < 126:
+        hdr.append(n)
+    elif n < 65536:
+        hdr.append(126)
+        hdr += struct.pack(">H", n)
+    else:
+        hdr.append(127)
+        hdr += struct.pack(">Q", n)
+    return bytes(hdr) + b
+
+
+class FrameCodec(unittest.TestCase):
+    def test_round_trip(self):
+        for text in ("hi", "x" * 200, "y" * 70000, json.dumps({"a": list(range(500))})):
+            frame = hastats.encode_frame(text)             # masked (client -> server)
+            buf = {"p": 0}
+
+            def recv(k):
+                s = frame[buf["p"]:buf["p"] + k]
+                buf["p"] += k
+                return s
+
+            opcode, payload = hastats.read_frame(recv)
+            self.assertEqual(opcode, 0x1)
+            self.assertEqual(payload.decode(), text)
+
+    def test_url(self):
+        self.assertEqual(hastats._ws_url("http://ha:8123"), "ws://ha:8123/api/websocket")
+        self.assertEqual(hastats._ws_url("https://ha/"), "wss://ha/api/websocket")
+        self.assertEqual(hastats._ws_url("ws://ha/api/websocket"), "ws://ha/api/websocket")
+        self.assertEqual(hastats._ws_url("ha:8123"), "ws://ha:8123/api/websocket")
+
+
+class SeriesAndMessage(unittest.TestCase):
+    def _frames_file(self, rows):
+        fd, path = tempfile.mkstemp(suffix=".jsonl")
+        with os.fdopen(fd, "w") as f:
+            for t, idx in rows:
+                p = synth.lora_payload(index_l=idx)
+                f.write(json.dumps({"t": t, "path": "lora", "hex": p.hex()}) + "\n")
+            f.write(json.dumps({"t": "2026-11-29T20:55:00+01:00", "path": "direct", "hex": "00"}) + "\n")
+        return path
+
+    def test_series_one_row_per_day_last_wins(self):
+        path = self._frames_file([
+            ("2026-11-27T08:55:00+01:00", 554447),
+            ("2026-11-27T20:55:00+01:00", 554447),         # same day, heard again
+            ("2026-11-28T20:55:30+01:00", 554898),
+        ])
+        try:
+            rows = hastats.index_series_from_frames(path)
+        finally:
+            os.unlink(path)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0][0].isoformat(), "2026-11-27T00:00:00+01:00")
+        self.assertEqual([v for _, v in rows], [554447, 554898])
+
+    def test_series_missing_file(self):
+        self.assertEqual(hastats.index_series_from_frames("/nonexistent/frames.jsonl"), [])
+
+    def test_build_message(self):
+        d = dt.datetime.fromisoformat("2026-11-27T00:00:00+01:00")
+        msg = hastats.build_import_message("123456789abc", [(d, 554447)])
+        self.assertEqual(msg["type"], "recorder/import_statistics")
+        meta = msg["metadata"]
+        self.assertEqual(meta["statistic_id"], "cyble2mqtt:123456789abc_water")
+        self.assertEqual(meta["source"], "cyble2mqtt")   # must equal the prefix of statistic_id
+        self.assertTrue(meta["has_sum"])
+        self.assertFalse(meta["has_mean"])
+        self.assertEqual(meta["unit_of_measurement"], "L")
+        self.assertEqual(msg["stats"], [{"start": "2026-11-27T00:00:00+01:00", "state": 554447, "sum": 554447}])
+
+    def test_build_message_m3(self):
+        d = dt.datetime.fromisoformat("2026-11-27T00:00:00+01:00")
+        msg = hastats.build_import_message("123456789abc", [(d, 554447)], unit="m³")
+        self.assertEqual(msg["metadata"]["unit_of_measurement"], "m³")
+        self.assertEqual(msg["stats"][0]["sum"], 554.447)
+
+
+class WebSocketCall(unittest.TestCase):
+    """Drive _ws_call against a tiny in-process Home Assistant WebSocket server."""
+
+    def test_full_flow(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        got = {}
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                req = b""
+                while b"\r\n\r\n" not in req:
+                    req += conn.recv(4096)
+                got["token_header"] = b"Sec-WebSocket-Key" in req
+                conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\n"
+                             b"Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+                recv = lambda n: hastats._recv_exact(conn, n)
+                conn.sendall(_server_frame(json.dumps({"type": "auth_required"})))
+                _, auth = hastats.read_frame(recv)
+                got["auth"] = json.loads(auth)
+                conn.sendall(_server_frame(json.dumps({"type": "auth_ok"})))
+                _, cmd = hastats.read_frame(recv)
+                got["cmd"] = json.loads(cmd)
+                conn.sendall(_server_frame(json.dumps({"id": got["cmd"]["id"], "type": "result", "success": True})))
+
+        th = threading.Thread(target=serve, daemon=True)
+        th.start()
+        try:
+            d = dt.datetime.fromisoformat("2026-11-27T00:00:00+01:00")
+            msg = hastats.build_import_message("123456789abc", [(d, 554447)])
+            res = hastats._ws_call(f"http://127.0.0.1:{port}", "secret-token", msg, timeout=5)
+        finally:
+            th.join(timeout=5)
+            srv.close()
+        self.assertTrue(res["success"])
+        self.assertTrue(got["token_header"])
+        self.assertEqual(got["auth"], {"type": "auth", "access_token": "secret-token"})
+        self.assertEqual(got["cmd"]["type"], "recorder/import_statistics")
+        self.assertEqual(got["cmd"]["id"], 1)
+        self.assertEqual(got["cmd"]["stats"][0]["sum"], 554447)
+
+    def test_auth_failure_raises(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                req = b""
+                while b"\r\n\r\n" not in req:
+                    req += conn.recv(4096)
+                conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+                recv = lambda n: hastats._recv_exact(conn, n)
+                conn.sendall(_server_frame(json.dumps({"type": "auth_required"})))
+                hastats.read_frame(recv)
+                conn.sendall(_server_frame(json.dumps({"type": "auth_invalid", "message": "bad token"})))
+
+        th = threading.Thread(target=serve, daemon=True)
+        th.start()
+        try:
+            with self.assertRaises(ConnectionError):
+                hastats._ws_call(f"http://127.0.0.1:{port}", "nope",
+                                 {"type": "recorder/import_statistics"}, timeout=5)
+        finally:
+            th.join(timeout=5)
+            srv.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

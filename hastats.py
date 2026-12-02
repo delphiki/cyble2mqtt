@@ -1,0 +1,289 @@
+"""Push the meter index to Home Assistant long-term statistics, dated on the right day.
+
+The Index sensor is a ``total_increasing`` published over MQTT: Home Assistant builds its
+statistics from the moment the state is *recorded* (~20:55, when the LoRa frame arrives), so the
+Energy dashboard puts the whole day's consumption in the 20:00 bar of the reading day. But the
+reading itself carries the index **at midnight**, so we already know the real day.
+
+This module writes the index straight into Home Assistant's statistics table, one row per day at
+that midnight, through the WebSocket API (``recorder/import_statistics``). The Energy dashboard then
+computes each day's consumption as the difference between two midnights and places it on the real
+day. Rows are upserted by timestamp, so a daily live push and a one-off ``--backfill`` of the whole
+history both work and can be repeated safely.
+
+Usage (backfill the whole history from frames.jsonl):
+    HA_URL=http://homeassistant.local:8123 HA_TOKEN=... METER="5322 ..." python3 hastats.py --backfill
+    python3 hastats.py --backfill --dry-run        # print what would be sent, connect to nothing
+
+No extra dependency: the tiny WebSocket client below uses the standard library only.
+"""
+import base64
+import datetime as dt
+import json
+import logging
+import os
+import socket
+import ssl
+import struct
+import sys
+from urllib.parse import urlsplit
+
+import lora
+
+log = logging.getLogger("cyble2mqtt.hastats")
+
+
+# --- what to send -----------------------------------------------------------------------------
+def statistic_id(meter):
+    """External-statistic id for a meter. The part before ':' is the source and must match it."""
+    return f"cyble2mqtt:{meter}_water"
+
+
+def index_series_from_frames(path):
+    """Reads frames.jsonl and returns [(midnight_datetime, index_l), ...], one row per day, sorted.
+
+    Only LoRa frames carry the reading; each reports the index at the midnight of its own day, so a
+    day heard twice (morning and evening) collapses to a single row (the later value wins).
+    """
+    by_day = {}
+    try:
+        f = open(path)
+    except OSError as e:
+        log.warning("cannot read %s: %s", path, e)
+        return []
+    with f:
+        for line in f:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("path") != "lora" or not row.get("hex") or not row.get("t"):
+                continue
+            try:
+                rd = lora.read_reading(bytes.fromhex(row["hex"]))
+            except (ValueError, struct.error):
+                rd = None
+            if not rd:
+                continue
+            midnight = dt.datetime.fromisoformat(row["t"]).replace(hour=0, minute=0, second=0, microsecond=0)
+            by_day[midnight] = rd["index_l"]            # same day heard twice: keep the later reading
+    return sorted(by_day.items())
+
+
+def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", statistic=None):
+    """Builds the recorder/import_statistics command. rows: [(datetime, index_l), ...].
+
+    The index is cumulative, so it is both the ``state`` and the running ``sum``; Home Assistant
+    derives each period's consumption from the jump to the next row.
+    """
+    sid = statistic or statistic_id(meter)
+    scale = 1e-3 if unit in ("m³", "m3") else 1         # the index is in litres
+    conv = (lambda v: round(v * scale, 3)) if scale != 1 else (lambda v: v)
+    return {
+        "type": "recorder/import_statistics",
+        "metadata": {
+            "has_mean": False,
+            "has_sum": True,
+            "name": name,
+            "source": sid.split(":")[0],
+            "statistic_id": sid,
+            "unit_of_measurement": unit,
+        },
+        "stats": [{"start": d.isoformat(), "state": conv(v), "sum": conv(v)} for d, v in rows],
+    }
+
+
+# --- minimal WebSocket client (stdlib only) ---------------------------------------------------
+def _ws_url(base):
+    base = base.rstrip("/")
+    if base.startswith(("ws://", "wss://")):
+        u = base
+    elif base.startswith("https://"):
+        u = "wss://" + base[len("https://"):]
+    elif base.startswith("http://"):
+        u = "ws://" + base[len("http://"):]
+    else:
+        u = "ws://" + base
+    if not u.endswith("/api/websocket"):
+        u += "/api/websocket"
+    return u
+
+
+def _recv_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("WebSocket closed by the server")
+        buf += chunk
+    return buf
+
+
+def encode_frame(text):
+    """Client text frame (always masked, as the protocol requires for client -> server)."""
+    b = text.encode()
+    n = len(b)
+    hdr = bytearray([0x81])                              # FIN + opcode 1 (text)
+    if n < 126:
+        hdr.append(0x80 | n)
+    elif n < 65536:
+        hdr.append(0x80 | 126)
+        hdr += struct.pack(">H", n)
+    else:
+        hdr.append(0x80 | 127)
+        hdr += struct.pack(">Q", n)
+    mask = os.urandom(4)
+    hdr += mask
+    return bytes(hdr) + bytes(c ^ mask[i % 4] for i, c in enumerate(b))
+
+
+def read_frame(recv):
+    """Reads one frame. recv(n) returns exactly n bytes. Returns (opcode, payload_bytes)."""
+    b0, b1 = recv(2)
+    opcode = b0 & 0x0F
+    n = b1 & 0x7F
+    if n == 126:
+        n = struct.unpack(">H", recv(2))[0]
+    elif n == 127:
+        n = struct.unpack(">Q", recv(8))[0]
+    key = recv(4) if (b1 & 0x80) else b""
+    payload = recv(n)
+    if key:
+        payload = bytes(c ^ key[i % 4] for i, c in enumerate(payload))
+    return opcode, payload
+
+
+def _ws_call(ha_url, token, command, timeout=15):
+    """Opens a WebSocket, authenticates, sends one command, returns its result (raises on failure)."""
+    u = urlsplit(_ws_url(ha_url))
+    secure = u.scheme == "wss"
+    port = u.port or (443 if secure else 80)
+    sock = socket.create_connection((u.hostname, port), timeout=timeout)
+    sock.settimeout(timeout)
+    try:
+        if secure:
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=u.hostname)
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = (f"GET {u.path} HTTP/1.1\r\nHost: {u.hostname}:{port}\r\n"
+               "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+               f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+        sock.sendall(req.encode())
+        # Read the HTTP response without swallowing the first WebSocket frame that may follow it
+        # in the same TCP segment: keep whatever comes after the blank line in a buffer.
+        buf = bytearray()
+        while b"\r\n\r\n" not in buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("WebSocket handshake failed (connection closed)")
+            buf += chunk
+        head, _, rest = bytes(buf).partition(b"\r\n\r\n")
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise ConnectionError("WebSocket upgrade refused: " + head.split(b"\r\n", 1)[0].decode(errors="replace"))
+
+        pending = bytearray(rest)
+
+        def recv(n):
+            while len(pending) < n:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    raise ConnectionError("WebSocket closed by the server")
+                pending.extend(chunk)
+            out = bytes(pending[:n])
+            del pending[:n]
+            return out
+
+        send = lambda obj: sock.sendall(encode_frame(json.dumps(obj)))
+
+        def recv_json():
+            while True:
+                opcode, data = read_frame(recv)
+                if opcode == 0x8:
+                    raise ConnectionError("WebSocket closed by the server")
+                if opcode in (0x0, 0x1, 0x2):
+                    return json.loads(data)
+                # ping/pong and other control frames: ignore
+
+        msg = recv_json()
+        if msg.get("type") != "auth_required":
+            raise ConnectionError(f"unexpected first message: {msg}")
+        send({"type": "auth", "access_token": token})
+        msg = recv_json()
+        if msg.get("type") != "auth_ok":
+            raise ConnectionError(f"authentication rejected: {msg.get('message') or msg}")
+        send(dict(command, id=1))
+        while True:
+            msg = recv_json()
+            if msg.get("type") == "result" and msg.get("id") == 1:
+                if not msg.get("success"):
+                    raise ConnectionError(f"import_statistics failed: {msg.get('error')}")
+                return msg
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+# --- the thing the rest of the program uses ---------------------------------------------------
+class HAStats:
+    """Pushes the index to Home Assistant statistics. Built only when HA_URL and HA_TOKEN are set."""
+
+    def __init__(self, c):
+        self.url = c["ha_url"]
+        self.token = c["ha_token"]
+        self.meter = c["meter"]
+        self.unit = c.get("ha_unit") or "L"
+        self.sid = c.get("ha_statistic") or statistic_id(self.meter)
+
+    def push_rows(self, rows, timeout=15):
+        if not rows:
+            return
+        msg = build_import_message(self.meter, rows, self.unit, statistic=self.sid)
+        _ws_call(self.url, self.token, msg, timeout=timeout)
+
+    def push_reading(self, reading, timeout=15):
+        """Push the single day of one LoRa reading (index at midnight)."""
+        day = dt.datetime.fromisoformat(reading["index_time"])
+        self.push_rows([(day, reading["index_l"])], timeout=timeout)
+
+    def backfill(self, frames_path, timeout=30):
+        """Replay every reading in frames.jsonl into statistics. Returns the rows pushed."""
+        rows = index_series_from_frames(frames_path)
+        self.push_rows(rows, timeout=timeout)
+        return rows
+
+
+def _main():
+    import argparse
+
+    import cyble2mqtt                                    # imported here to avoid a circular import
+
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
+                        format="%(asctime)s %(levelname)s %(message)s")
+    ap = argparse.ArgumentParser(description="Push the meter index to Home Assistant statistics on the right day.")
+    ap.add_argument("--backfill", action="store_true",
+                    help="replay every reading in frames.jsonl (the default action)")
+    ap.add_argument("--dry-run", action="store_true", help="print what would be sent; connect to nothing")
+    ap.add_argument("--data", help="data directory (default: $DATA_DIR or /data)")
+    args = ap.parse_args()
+
+    c = cyble2mqtt.config()
+    frames = os.path.join(args.data or c["data"], "frames.jsonl")
+    rows = index_series_from_frames(frames)
+    if not rows:
+        sys.exit(f"no readings found in {frames} (family-B meters send no clear reading)")
+    log.info("%d daily readings, %s to %s", len(rows), rows[0][0].date(), rows[-1][0].date())
+
+    sid = c.get("ha_statistic") or statistic_id(c["meter"])
+    msg = build_import_message(c["meter"], rows, c.get("ha_unit") or "L", statistic=sid)
+    if args.dry_run:
+        print(json.dumps(msg, indent=2))
+        return
+    if not (c["ha_url"] and c["ha_token"]):
+        sys.exit("HA_URL and HA_TOKEN must be set (a Home Assistant long-lived access token)")
+    _ws_call(c["ha_url"], c["ha_token"], msg, timeout=30)
+    log.info("pushed %d rows to statistic %s", len(rows), sid)
+
+
+if __name__ == "__main__":
+    _main()
