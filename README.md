@@ -102,6 +102,9 @@ services:
       SAVE_IQ: "${SAVE_IQ:-0}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
       TZ: "${TZ:-Europe/Paris}"
+      # Optional — correct dates in the Energy dashboard (see the section below)
+      HA_URL: "${HA_URL:-}"
+      HA_TOKEN: "${HA_TOKEN:-}"
 ```
 
 ### 4. Start
@@ -124,7 +127,7 @@ A **"Water meter"** device with:
 
 | Entity | Content |
 |---|---|
-| **Index** | meter reading at midnight, in litres (`total_increasing`, usable in the Energy dashboard) |
+| **Index** | meter reading at midnight, in litres (`total_increasing`, usable in the Energy dashboard — but for consumption to land on the right day see [Correct dates in the Energy dashboard](#correct-dates-in-the-energy-dashboard-optional)) |
 | **Consumption yesterday** | litres used the previous day |
 | **Index date** | the midnight the index refers to |
 | **Meter mode** | `Clear (LoRa)` or `Encrypted` — whether your reading can be read (see below). Attributes: `family` (A/B), `has_lora` |
