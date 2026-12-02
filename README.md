@@ -176,7 +176,9 @@ docker compose exec cyble2mqtt python3 hastats.py --backfill --reset     # wipe 
 
 Rows are matched by timestamp, so the backfill and the twice-daily live push are both safe to repeat. Each
 day's consumption is dated on the day it was actually used (the reading, taken at midnight, is the total at the
-end of the previous day). Use `--reset` to re-import cleanly, e.g. after changing the unit.
+end of the previous day). The running total is anchored to 0 on the first reading, so the first day is just a
+baseline (no bar) instead of showing the whole meter index as consumption. Use `--reset` to re-import cleanly,
+e.g. after changing the unit.
 
 By default a day's consumption shows as a single block at 00:00 in the hourly graph (there's no sub-daily
 resolution). Set `HA_SPREAD=1` to spread it evenly across the 24 hours instead — purely cosmetic, daily and

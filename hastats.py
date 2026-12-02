@@ -94,19 +94,27 @@ def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", stati
         v = x * scale
         return round(v, 3) if isinstance(v, float) else v
 
-    def block(d, v):                                     # one daily point at the previous day's start
-        return {"start": (d - dt.timedelta(days=1)).isoformat(), "state": val(v), "sum": val(v)}
-
     rows = sorted(rows)
+    # The Energy dashboard reads only the jumps between consecutive sums, not the absolute value. If
+    # the first sum were the meter index (~554000 L), the first bar would show that whole index as
+    # "consumption". So the running sum is anchored to 0 at the first reading (sum = index - baseline);
+    # the first point then adds nothing, while every later jump is unchanged. The state keeps the real
+    # index, for the statistics graph.
+    base = rows[0][1] if rows else 0
+
+    def point(when, index):
+        return {"start": when.isoformat(), "state": val(index), "sum": val(index - base)}
+
+    def block(d, v):                                     # one daily point at the previous day's start
+        return point(d - dt.timedelta(days=1), v)
+
     stats = []
     if spread:
         for (ma, sa), (mb, sb) in zip(rows, rows[1:]):
             if mb - ma == dt.timedelta(days=1):         # fill day `ma` (00:00 ma -> 00:00 mb) hour by hour
                 conso = sb - sa
                 for h in range(24):
-                    cum = sa + conso * (h + 1) / 24.0
-                    stats.append({"start": (ma + dt.timedelta(hours=h)).isoformat(),
-                                  "state": val(cum), "sum": val(cum)})
+                    stats.append(point(ma + dt.timedelta(hours=h), sa + conso * (h + 1) / 24.0))
             else:                                        # a gap: fall back to one daily block
                 stats.append(block(mb, sb))
         if not stats:                                    # fewer than two readings: keep a daily point
@@ -281,14 +289,6 @@ class HAStats:
         """Delete the statistic on Home Assistant (used before a clean re-import)."""
         _ws_call(self.url, self.token,
                  {"type": "recorder/clear_statistics", "statistic_ids": [self.sid]}, timeout=timeout)
-
-    def push_reading(self, reading, prev=None, timeout=15):
-        """Push the day a LoRa reading completes. `prev` (the previous reading) lets spread mode fill
-        that day's hours; without it, a single daily point is pushed."""
-        rows = [(dt.datetime.fromisoformat(reading["index_time"]), reading["index_l"])]
-        if prev:
-            rows.append((dt.datetime.fromisoformat(prev["index_time"]), prev["index_l"]))
-        self.push_rows(rows, timeout=timeout)
 
     def backfill(self, frames_path, timeout=30):
         """Replay every reading in frames.jsonl into statistics. Returns the rows pushed."""

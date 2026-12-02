@@ -92,15 +92,23 @@ class SeriesAndMessage(unittest.TestCase):
         self.assertTrue(meta["has_sum"])
         self.assertFalse(meta["has_mean"])
         self.assertEqual(meta["unit_of_measurement"], "L")
-        # the index at midnight of day D is the total at the end of D-1, so it is placed at D-1's start
-        self.assertEqual(msg["stats"], [{"start": "2026-11-26T00:00:00+01:00", "state": 554447, "sum": 554447}])
+        # index at midnight of D is the total at the end of D-1 (placed at D-1's start); the sum is
+        # anchored to 0 on the first reading, the state keeps the real index
+        self.assertEqual(msg["stats"], [{"start": "2026-11-26T00:00:00+01:00", "state": 554447, "sum": 0}])
 
     def test_build_message_m3(self):
         d = dt.datetime.fromisoformat("2026-11-27T00:00:00+01:00")
         msg = hastats.build_import_message("123456789abc", [(d, 554447)], unit="m³")
         self.assertEqual(msg["metadata"]["unit_of_measurement"], "m³")
         self.assertEqual(msg["stats"][0]["start"], "2026-11-26T00:00:00+01:00")   # shifted to the previous day
-        self.assertEqual(msg["stats"][0]["sum"], 554.447)
+        self.assertEqual(msg["stats"][0]["state"], 554.447)                       # real index, in m³
+        self.assertEqual(msg["stats"][0]["sum"], 0)                               # anchored to 0 on the first reading
+
+    def test_first_point_has_no_consumption_spike(self):
+        rows = [(dt.datetime.fromisoformat(f"2026-11-{d}T00:00:00+01:00"), v)
+                for d, v in [(27, 554447), (28, 554898)]]
+        stats = hastats.build_import_message("m", rows)["stats"]
+        self.assertEqual(stats[0]["sum"], 0)                                      # no 554447 L spike on day one
 
     def test_consumption_lands_on_the_right_day(self):
         # Readings: index at midnight of 27, 28, 29 Nov. Consumption of the 27th = idx(28)-idx(27) = 451.
@@ -119,9 +127,8 @@ class SeriesAndMessage(unittest.TestCase):
         self.assertEqual(stats[0]["start"], "2026-11-27T00:00:00+01:00")           # day 27 filled in place
         self.assertEqual(stats[1]["start"], "2026-11-27T01:00:00+01:00")
         self.assertEqual(stats[24]["start"], "2026-11-28T00:00:00+01:00")          # next day
-        self.assertEqual(stats[23]["sum"], 554898)                                 # last hour reaches the next index
-        self.assertEqual(stats[0]["sum"], round(554447 + 451 / 24, 3))             # first hour = 1/24 of the day
-        self.assertEqual(stats[23]["sum"] - 554447, 451)                           # the 24 hours sum to the day's conso
+        self.assertEqual(stats[23]["sum"], 451)                                    # last hour reaches the day's total (anchored at 0)
+        self.assertEqual(stats[0]["sum"], round(451 / 24, 3))                      # first hour = 1/24 of the day, no spike
         # each hour carries ~1/24, give or take rounding to the litre's thousandth
         deltas = {round(stats[i]["sum"] - stats[i - 1]["sum"], 3) for i in range(1, 24)}
         self.assertLessEqual(deltas, {18.791, 18.792})
@@ -170,7 +177,7 @@ class WebSocketCall(unittest.TestCase):
         self.assertEqual(got["auth"], {"type": "auth", "access_token": "secret-token"})
         self.assertEqual(got["cmd"]["type"], "recorder/import_statistics")
         self.assertEqual(got["cmd"]["id"], 1)
-        self.assertEqual(got["cmd"]["stats"][0]["sum"], 554447)
+        self.assertEqual(got["cmd"]["stats"][0]["sum"], 0)        # single reading: anchored to 0
 
     def test_auth_failure_raises(self):
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

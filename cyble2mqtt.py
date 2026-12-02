@@ -399,12 +399,15 @@ class Decoder:
         self.state["last"] = max(self.state.get("last") or 0, s["t0"])
         self._save()
         if self.hastats:                                 # off the decode loop: a slow broker must not stall capture
-            threading.Thread(target=self._push_stat, args=(reading, old), daemon=True).start()
+            threading.Thread(target=self._push_stat, daemon=True).start()
         return True
 
-    def _push_stat(self, reading, prev):
+    def _push_stat(self):
+        # Re-push the whole series from frames.jsonl (which already holds the new reading): the sum is
+        # anchored on the first reading, so every push must share that baseline to stay consistent.
         try:
-            self.hastats.push_reading(reading, prev=prev)
+            rows = hastats.index_series_from_frames(os.path.join(self.c["data"], "frames.jsonl"))
+            self.hastats.push_rows(rows)
             log.info("pushed the index to Home Assistant statistics (%s)", self.hastats.sid)
         except Exception as e:                           # noqa: BLE001
             log.warning("Home Assistant statistics push failed: %s", e)
