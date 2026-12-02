@@ -1,7 +1,14 @@
 name: Publish Docker image
 
-# Manual only: run it from the Actions tab (Run workflow) when you want to publish.
+# Two ways to publish, both versioned:
+#   - push a git tag v<version> (e.g. v0.2.0): the version comes from the tag,
+#     and must match VERSION in cyble2mqtt.py (guard below);
+#   - run it by hand from the Actions tab: the version is read from VERSION.
+# In both cases a version already on Docker Hub is never overwritten (guard below).
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       tag_latest:
@@ -32,22 +39,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Read version from cyble2mqtt.py
-        id: version
-        run: echo "version=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' cyble2mqtt.py)" >> "$GITHUB_OUTPUT"
-
-      - name: Compute tags
-        id: tags
+      - name: Resolve version and check it matches the code
+        id: v
         run: |
-          tags="${IMAGE}:${{ steps.version.outputs.version }}"
-          if [ "${{ inputs.tag_latest }}" = "true" ]; then
-            tags="${tags}"$'\n'"${IMAGE}:latest"
+          const=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' cyble2mqtt.py)
+          if [ -z "$const" ]; then
+            echo "::error::could not read VERSION from cyble2mqtt.py"; exit 1
           fi
-          {
-            echo "list<<EOF"
-            echo "$tags"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "push" ]; then
+            ver="${GITHUB_REF_NAME#v}"
+            if [ "$ver" != "$const" ]; then
+              echo "::error::git tag ${GITHUB_REF_NAME} (version $ver) does not match VERSION=\"$const\" in cyble2mqtt.py — bump the constant, commit, then retag"; exit 1
+            fi
+            latest=true
+          else
+            ver="$const"
+            latest="${{ inputs.tag_latest }}"
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "Publishing version $ver (latest=$latest)"
 
       - uses: docker/setup-qemu-action@v3        # arm64 build on an amd64 runner
       - uses: docker/setup-buildx-action@v3
@@ -56,6 +67,26 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Refuse to overwrite a published version
+        run: |
+          if docker buildx imagetools inspect "${IMAGE}:${{ steps.v.outputs.version }}" >/dev/null 2>&1; then
+            echo "::error::${IMAGE}:${{ steps.v.outputs.version }} is already on Docker Hub — bump VERSION (and use a new tag) before publishing"; exit 1
+          fi
+          echo "OK: ${IMAGE}:${{ steps.v.outputs.version }} is not published yet"
+
+      - name: Compute tags
+        id: tags
+        run: |
+          tags="${IMAGE}:${{ steps.v.outputs.version }}"
+          if [ "${{ steps.v.outputs.latest }}" = "true" ]; then
+            tags="${tags}"$'\n'"${IMAGE}:latest"
+          fi
+          {
+            echo "list<<EOF"
+            echo "$tags"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build and push (amd64 + arm64)
         uses: docker/build-push-action@v6

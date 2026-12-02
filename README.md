@@ -268,9 +268,19 @@ tests run (`FULL_TESTS=0`), since LoRa demodulation is ~100× slower there. `FUL
 them all (hours).
 
 Published images are built in CI: the **Publish Docker image** workflow (`.github/workflows/docker-publish.yml`)
-runs the tests, then builds and pushes a multi-arch image to Docker Hub. Trigger it by hand from the
-repository's **Actions** tab (*Run workflow*). It needs two repository secrets, `DOCKERHUB_USERNAME` and
-`DOCKERHUB_TOKEN` (a Docker Hub access token).
+runs the tests, then builds and pushes a multi-arch image to Docker Hub. It needs two repository secrets,
+`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token). Two ways to publish, both versioned:
+
+- **Release a version** — bump `VERSION` in `cyble2mqtt.py`, commit, then push a matching tag:
+  ```sh
+  git tag v0.2.0 && git push origin v0.2.0
+  ```
+  The version comes from the tag and **must match** `VERSION` (the workflow fails otherwise), and `:latest`
+  is moved to it.
+- **By hand** — the **Actions** tab → *Run workflow*: it publishes the version read from `VERSION`
+  (optionally moving `:latest`).
+
+A version already on Docker Hub is **never overwritten** — bump `VERSION` for a new release.
 
 ---
 
