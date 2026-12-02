@@ -10,12 +10,16 @@ image: delphiki/cyble2mqtt
 arch: [amd64, aarch64]
 init: false
 usb: true
+# mqtt:need provides the broker; homeassistant_api lets the add-on write statistics to Core through the
+# Supervisor proxy (no URL/token to set) for the Energy dashboard.
+homeassistant_api: true
 services:
   - mqtt:need
 options:
   meter: ""
   rtl_gain: 32.8
   save_iq: false
+  ha_stats: true
   ha_spread: false
 schema:
   meter: str
@@ -31,8 +35,7 @@ schema:
   mqtt_port: port?
   mqtt_user: str?
   mqtt_password: password?
-  # Optional: push the index to Home Assistant long-term statistics (Energy dashboard).
-  ha_url: str?
-  ha_token: password?
+  # Energy dashboard: statistics are written to Core directly (no token needed).
+  ha_stats: bool
   ha_unit: str?
   ha_spread: bool

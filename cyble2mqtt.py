@@ -78,6 +78,12 @@ def config():
                      mqtt_password=m.get("password", ""))
         except Exception as e:                       # noqa: BLE001
             log.warning("no MQTT broker from the supervisor: %s", e)
+    # As an app, reach Home Assistant through the Supervisor proxy: no URL or token to set by hand
+    # (needs homeassistant_api: true). Opt out with the ha_stats option.
+    if not c["ha_url"] and os.environ.get("SUPERVISOR_TOKEN") \
+            and str(get("HA_STATS", "1")).lower() not in ("0", "false", "no"):
+        c["ha_url"] = "ws://supervisor/core/websocket"
+        c["ha_token"] = c["ha_token"] or os.environ["SUPERVISOR_TOKEN"]
     return c
 
 

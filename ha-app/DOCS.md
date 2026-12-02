@@ -26,8 +26,9 @@ first). Full documentation: <https://github.com/delphiki/cyble2mqtt>.
 | `decode_workers` | Decoding processes (default 1; `0` decodes in the main process). |
 | `save_iq` | Keep the raw IQ of every frame in `/data/iq/` (grows fast). |
 | `mqtt_*` | Override the broker; left empty, the Supervisor's broker is used. |
-| `ha_url`, `ha_token` | Push the index to long-term statistics, dated on the real day, for the Energy dashboard (`ha_token` is a long-lived access token). |
+| `ha_stats` | Write the index to long-term statistics for the Energy dashboard, dated on the real day. **On by default and needs no token** — the add-on talks to Home Assistant through the Supervisor. Set to `false` to disable. |
 | `ha_unit` | Unit of that statistic (`L` or `m³`). |
 | `ha_spread` | Spread a day's consumption evenly over its 24 hours instead of one block at 00:00. |
 
-See the project README for how the Energy-dashboard statistics work and how to backfill history.
+The statistic appears as `cyble2mqtt:<address>_water`; add it in **Settings → Dashboards → Energy → Water
+consumption**. See the project README for how it works and how to backfill history.

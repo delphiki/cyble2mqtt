@@ -147,7 +147,7 @@ def _ws_url(base):
         u = "ws://" + base[len("http://"):]
     else:
         u = "ws://" + base
-    if not u.endswith("/api/websocket"):
+    if not u.endswith("websocket"):                     # leave /core/websocket (Supervisor proxy) as-is
         u += "/api/websocket"
     return u
 

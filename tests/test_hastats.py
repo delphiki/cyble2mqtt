@@ -53,6 +53,8 @@ class FrameCodec(unittest.TestCase):
         self.assertEqual(hastats._ws_url("https://ha/"), "wss://ha/api/websocket")
         self.assertEqual(hastats._ws_url("ws://ha/api/websocket"), "ws://ha/api/websocket")
         self.assertEqual(hastats._ws_url("ha:8123"), "ws://ha:8123/api/websocket")
+        # Supervisor proxy (add-on): kept as-is, not suffixed with /api/websocket
+        self.assertEqual(hastats._ws_url("ws://supervisor/core/websocket"), "ws://supervisor/core/websocket")
 
 
 class SeriesAndMessage(unittest.TestCase):

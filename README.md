@@ -334,8 +334,12 @@ Compose yourself — same program, configured from the UI, MQTT wired up automat
 2. **Settings → Add-ons → Add-on store → ⋮ (top right) → Repositories**, add:
    `https://github.com/delphiki/cyble2mqtt`
 3. Install **cyble2mqtt** from the store. It pulls the prebuilt image (no build on the device).
-4. In its **Configuration** tab, set `meter` (and, if you want, the `ha_*` statistics options), then **Start**.
-   USB access and the broker are handled for you (`usb: true`, `services: mqtt:need`).
+4. In its **Configuration** tab, set `meter`, then **Start**. USB access, the broker, and the Energy-dashboard
+   statistics are handled for you (`usb: true`, `services: mqtt:need`, `homeassistant_api: true`).
+
+As an add-on, the Energy-dashboard statistics need **no token**: it writes to Home Assistant directly through
+the Supervisor (the `HA_URL`/`HA_TOKEN` above are only for the standalone Docker/Compose setup). It's on by
+default; set `ha_stats: false` to turn it off.
 
 The add-on (`ha-app/`) reuses the published image `delphiki/cyble2mqtt:<version>`; its version is bumped
 together with each release, so it always matches an image on Docker Hub. Options mirror the environment
