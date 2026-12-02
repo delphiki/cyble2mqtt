@@ -1,7 +1,6 @@
 services:
   cyble2mqtt:
-    build: .
-    image: cyble2mqtt:0.1.0
+    image: delphiki/cyble2mqtt:latest   # published on Docker Hub; `docker compose pull` to update
     container_name: cyble2mqtt
     restart: unless-stopped
     # The RTL-SDR dongle. The whole USB bus is exposed so the container finds it

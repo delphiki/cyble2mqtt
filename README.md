@@ -78,13 +78,12 @@ TZ=Europe/Paris
 
 ### 3. `docker-compose.yaml`
 
-A ready-to-use file ships with the project:
+A ready-to-use file ships with the project. It pulls the prebuilt image from Docker Hub — no build needed:
 
 ```yaml
 services:
   cyble2mqtt:
-    build: .
-    image: cyble2mqtt:0.1.0
+    image: delphiki/cyble2mqtt:latest    # prebuilt, multi-arch (amd64 + arm64)
     container_name: cyble2mqtt
     restart: unless-stopped
     devices:
@@ -110,14 +109,15 @@ services:
 ### 4. Start
 
 ```sh
-docker compose up -d
+docker compose up -d          # pulls the image and starts
 docker compose logs -f        # watch it connect and capture
 ```
 
 The device appears in Home Assistant right away (via MQTT discovery). Values stay *unknown* until the next
-transmission (~08:55 or ~20:55), then fill in. That's it.
+transmission (~08:55 or ~20:55), then fill in. That's it. To update later: `docker compose pull && docker compose up -d`.
 
 > Prefer a one-off `docker run`? See [Running without Compose](#running-without-compose).
+> Want to build the image yourself instead of pulling it? See [Building and testing](#building-and-testing).
 
 ---
 
@@ -255,13 +255,12 @@ A Raspberry Pi 3 or older is likely too slow.
 ## Running without Compose
 
 ```sh
-docker build -t cyble2mqtt:0.1.0 .
 docker run -d --name cyble2mqtt --restart unless-stopped \
   --device /dev/bus/usb \
   -v /srv/cyble2mqtt:/data \
   -e METER="1234 5678 9ABC" \
   -e MQTT_HOST=192.168.1.10 -e MQTT_USER=... -e MQTT_PASSWORD=... \
-  cyble2mqtt:0.1.0
+  delphiki/cyble2mqtt:latest
 ```
 
 ---
