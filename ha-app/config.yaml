@@ -1,9 +1,12 @@
-# Home Assistant app skeleton (not tested yet): the same code reads /data/options.json
-# and gets the MQTT broker credentials from the Supervisor on its own.
+# Home Assistant add-on. It reuses the prebuilt multi-arch image published on Docker Hub
+# (delphiki/cyble2mqtt:<version>) instead of building locally; the same code reads /data/options.json
+# and gets the MQTT broker credentials from the Supervisor on its own (services: mqtt:need).
 name: cyble2mqtt
-version: "0.1.0"
+version: "0.3.1"
 slug: cyble2mqtt
 description: Itron Cyble G3-ITR water meter (Homerider 868 MHz) to MQTT, with an RTL-SDR dongle
+url: https://github.com/delphiki/cyble2mqtt
+image: delphiki/cyble2mqtt
 arch: [amd64, aarch64]
 init: false
 usb: true
@@ -13,6 +16,7 @@ options:
   meter: ""
   rtl_gain: 32.8
   save_iq: false
+  ha_spread: false
 schema:
   meter: str
   rtl_gain: float
@@ -20,4 +24,15 @@ schema:
   rtl_device: str?
   threshold_db: float?
   silence_max_h: float?
+  decode_workers: int?
   save_iq: bool
+  # MQTT: left empty, the Supervisor provides the broker (Mosquitto add-on). Set to override.
+  mqtt_host: str?
+  mqtt_port: port?
+  mqtt_user: str?
+  mqtt_password: password?
+  # Optional: push the index to Home Assistant long-term statistics (Energy dashboard).
+  ha_url: str?
+  ha_token: password?
+  ha_unit: str?
+  ha_spread: bool

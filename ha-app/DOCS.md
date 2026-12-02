@@ -1,0 +1,33 @@
+# cyble2mqtt
+
+Reads your **Itron Cyble G3-ITR** water-meter module (Homerider / Birdz, 868 MHz) with an RTL-SDR dongle
+and publishes the index and daily consumption to MQTT, with Home Assistant discovery.
+
+This add-on runs the same program as the Docker image; it pulls the prebuilt multi-arch image from Docker
+Hub and gets the MQTT broker from the Supervisor automatically (install the **Mosquitto broker** add-on
+first). Full documentation: <https://github.com/delphiki/cyble2mqtt>.
+
+## Setup
+
+1. Plug the RTL-SDR dongle into the host and start the add-on once so it claims the USB device.
+2. In **Configuration**, set `meter` to your module address (printed on the label after the `5322`
+   manufacturer code, e.g. `5322 12.34.56.78.9A.BC` → `12.34.56.78.9A.BC`).
+3. Start the add-on. A **Water meter** device appears in Home Assistant; values fill in at the next
+   transmission (~08:55 or ~20:55).
+
+## Options
+
+| Option | Purpose |
+|---|---|
+| `meter` | **Required.** Module address from the label. |
+| `rtl_gain`, `rtl_ppm`, `rtl_device` | Dongle gain, frequency correction, device index. |
+| `threshold_db` | Burst-detection threshold above the noise floor (default 6). |
+| `silence_max_h` | Hours of silence before the "Module silent" alert (default 13). |
+| `decode_workers` | Decoding processes (default 1; `0` decodes in the main process). |
+| `save_iq` | Keep the raw IQ of every frame in `/data/iq/` (grows fast). |
+| `mqtt_*` | Override the broker; left empty, the Supervisor's broker is used. |
+| `ha_url`, `ha_token` | Push the index to long-term statistics, dated on the real day, for the Energy dashboard (`ha_token` is a long-lived access token). |
+| `ha_unit` | Unit of that statistic (`L` or `m³`). |
+| `ha_spread` | Spread a day's consumption evenly over its 24 hours instead of one block at 00:00. |
+
+See the project README for how the Energy-dashboard statistics work and how to backfill history.
