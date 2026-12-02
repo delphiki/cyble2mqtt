@@ -141,6 +141,39 @@ if you want to help confirm them over time.
 
 ---
 
+## Correct dates in the Energy dashboard (optional)
+
+By default the **Index** is a normal MQTT sensor. Home Assistant builds its statistics from the moment
+a value is *recorded* — around 20:55, when the frame arrives — so the Energy dashboard piles a whole
+day's water into the 20:00 bar of the reading day, shifted from the day it was actually used.
+
+But the reading carries the index **at midnight**, so cyble2mqtt knows the real day. Set `HA_URL` and
+`HA_TOKEN` (a long-lived access token: your HA profile → **Security** → *Long-lived access tokens*) and
+each reading is also written straight into Home Assistant's statistics, timestamped at its midnight:
+
+```ini
+HA_URL=http://homeassistant.local:8123
+HA_TOKEN=eyJhbGciOi...
+```
+
+A statistic `cyble2mqtt:<address>_water` appears; add it to the Energy dashboard (**Settings → Dashboards
+→ Energy → Water consumption**) instead of the Index sensor. Consumption then lands on the right day.
+
+This is entirely opt-in: leave `HA_URL`/`HA_TOKEN` unset and nothing changes — no statistics are written,
+no connection to Home Assistant is made, and the Index sensor keeps working exactly as before.
+
+To replay your whole history at once (so past days move to their real dates), run the backfill inside the
+container — it reads `frames.jsonl`:
+
+```sh
+docker compose exec cyble2mqtt python3 hastats.py --backfill
+docker compose exec cyble2mqtt python3 hastats.py --backfill --dry-run   # preview, sends nothing
+```
+
+Rows are matched by timestamp, so the backfill and the twice-daily live push are both safe to repeat.
+
+---
+
 ## Is my meter supported?
 
 There are two families of modules:
@@ -182,6 +215,10 @@ it says `Encrypted`, see [Encrypted meters (family B)](#encrypted-meters-family-
 | `RTL_FREQ`, `RTL_RATE` | `868.0e6`, `2.4e6` | tuning; the band must cover 868.05–868.60 MHz, rate a multiple of 600 kHz |
 | `RTL_GAIN`, `RTL_PPM`, `RTL_DEVICE` | `32.8`, `0`, `0` | dongle gain, frequency correction, device index |
 | `INPUT`, `INPUT_START` | | replay a `.cu8` file instead of the dongle (testing), with its start time (ISO 8601) |
+| `HA_URL` | | Home Assistant base URL (e.g. `http://homeassistant.local:8123`); enables the statistics push with `HA_TOKEN` (see [Correct dates in the Energy dashboard](#correct-dates-in-the-energy-dashboard-optional)) |
+| `HA_TOKEN` | | Home Assistant long-lived access token |
+| `HA_UNIT` | `L` | unit of the pushed statistic (`L` or `m³`) |
+| `HA_STATISTIC` | `cyble2mqtt:<address>_water` | override the statistic id |
 
 In the `/data` volume: `frames.jsonl` (every Homerider and LoRa frame from your module, for analysis) and
 `state.json` (last published state and reading).

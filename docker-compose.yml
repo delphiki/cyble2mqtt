@@ -27,3 +27,7 @@ services:
       SAVE_IQ: "${SAVE_IQ:-0}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
       TZ: "${TZ:-Europe/Paris}"
+      # Optional: also write the index to Home Assistant statistics, dated on the
+      # real day so the Energy dashboard is correct (see .env and the README).
+      HA_URL: "${HA_URL:-}"
+      HA_TOKEN: "${HA_TOKEN:-}"
