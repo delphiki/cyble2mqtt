@@ -13,6 +13,23 @@ published figures **to the litre**.
 
 ---
 
+## Contents
+
+- [How it works (in short)](#how-it-works-in-short)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [What shows up in Home Assistant](#what-shows-up-in-home-assistant)
+- [Correct dates in the Energy dashboard](#correct-dates-in-the-energy-dashboard-optional)
+- [Is my meter supported?](#is-my-meter-supported)
+- [Configuration reference](#configuration-reference)
+- [Small machines](#small-machines)
+- [Running without Compose](#running-without-compose)
+- [Building and testing](#building-and-testing)
+- [Encrypted meters (family B)](#encrypted-meters-family-b)
+- [Home Assistant add-on](#home-assistant-add-on)
+
+---
+
 ## How it works (in short)
 
 Your module transmits twice a day (around 08:55 and 20:55). Each time, it sends:
