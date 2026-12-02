@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Version bump"
+        description: "Version bump (auto = from the commits since the last release)"
         type: choice
-        options: [patch, minor, major]
-        default: patch
+        options: [auto, patch, minor, major]
+        default: auto
 
 env:
   IMAGE: delphiki/cyble2mqtt
@@ -23,6 +23,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # full history + tags, to analyse commits since the last release
+          fetch-tags: true
 
       - uses: actions/setup-python@v5
         with:
@@ -40,15 +43,37 @@ jobs:
           if ! printf '%s' "$cur" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "::error::VERSION in cyble2mqtt.py is not X.Y.Z: '$cur'"; exit 1
           fi
+
+          bump="${{ inputs.bump }}"
+          if [ "$bump" = "auto" ]; then
+            last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+            range="${last:+$last..}HEAD"
+            echo "Analysing commits in ${last:-the whole history} ($range)"
+            subjects=$(git log $range --no-merges --format='%s')
+            bodies=$(git log $range --no-merges --format='%b')
+            if [ -n "$last" ] && [ -z "$subjects" ]; then
+              echo "::error::no commits since $last — nothing to release"; exit 1
+            fi
+            if printf '%s' "$subjects" | grep -qE '^[a-z]+(\([^)]*\))?!:' \
+               || printf '%s' "$bodies" | grep -q 'BREAKING CHANGE'; then
+              bump=major
+            elif printf '%s' "$subjects" | grep -qE '^feat(\([^)]*\))?:'; then
+              bump=minor
+            else
+              bump=patch                                  # fix: and anything else
+            fi
+            echo "Detected bump: $bump"
+          fi
+
           MA=${cur%%.*}; rest=${cur#*.}; MI=${rest%%.*}; PA=${rest#*.}
-          case "${{ inputs.bump }}" in
+          case "$bump" in
             major) MA=$((MA+1)); MI=0; PA=0 ;;
             minor) MI=$((MI+1)); PA=0 ;;
             patch) PA=$((PA+1)) ;;
           esac
           new="$MA.$MI.$PA"
           echo "version=$new" >> "$GITHUB_OUTPUT"
-          echo "Bumping $cur -> $new (${{ inputs.bump }})"
+          echo "Bumping $cur -> $new ($bump)"
 
       - uses: docker/setup-qemu-action@v3        # arm64 build on an amd64 runner
       - uses: docker/setup-buildx-action@v3
