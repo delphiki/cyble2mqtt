@@ -111,6 +111,21 @@ class SeriesAndMessage(unittest.TestCase):
         day27 = stats["2026-11-27"] - stats["2026-11-26"]
         self.assertEqual(day27, 451)                                               # consumption of the 27th, on the 27th
 
+    def test_spread_over_24_hours(self):
+        rows = [(dt.datetime.fromisoformat(f"2026-11-{d}T00:00:00+01:00"), v)
+                for d, v in [(27, 554447), (28, 554898), (29, 555272)]]
+        stats = hastats.build_import_message("m", rows, spread=True)["stats"]
+        self.assertEqual(len(stats), 48)                                           # two full days, 24 rows each
+        self.assertEqual(stats[0]["start"], "2026-11-27T00:00:00+01:00")           # day 27 filled in place
+        self.assertEqual(stats[1]["start"], "2026-11-27T01:00:00+01:00")
+        self.assertEqual(stats[24]["start"], "2026-11-28T00:00:00+01:00")          # next day
+        self.assertEqual(stats[23]["sum"], 554898)                                 # last hour reaches the next index
+        self.assertEqual(stats[0]["sum"], round(554447 + 451 / 24, 3))             # first hour = 1/24 of the day
+        self.assertEqual(stats[23]["sum"] - 554447, 451)                           # the 24 hours sum to the day's conso
+        # each hour carries ~1/24, give or take rounding to the litre's thousandth
+        deltas = {round(stats[i]["sum"] - stats[i - 1]["sum"], 3) for i in range(1, 24)}
+        self.assertLessEqual(deltas, {18.791, 18.792})
+
 
 class WebSocketCall(unittest.TestCase):
     """Drive _ws_call against a tiny in-process Home Assistant WebSocket server."""

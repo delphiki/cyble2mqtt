@@ -67,6 +67,7 @@ def config():
         # Optional: push the index to Home Assistant statistics, dated on the real day (see hastats.py).
         "ha_url": get("HA_URL"), "ha_token": get("HA_TOKEN"),
         "ha_unit": get("HA_UNIT", "L"), "ha_statistic": get("HA_STATISTIC"),
+        "ha_spread": str(get("HA_SPREAD", "0")).lower() in ("1", "true", "yes"),
     }
     if not c["mqtt_host"] and os.environ.get("SUPERVISOR_TOKEN"):   # app: broker credentials provided
         try:
@@ -398,12 +399,12 @@ class Decoder:
         self.state["last"] = max(self.state.get("last") or 0, s["t0"])
         self._save()
         if self.hastats:                                 # off the decode loop: a slow broker must not stall capture
-            threading.Thread(target=self._push_stat, args=(reading,), daemon=True).start()
+            threading.Thread(target=self._push_stat, args=(reading, old), daemon=True).start()
         return True
 
-    def _push_stat(self, reading):
+    def _push_stat(self, reading, prev):
         try:
-            self.hastats.push_reading(reading)
+            self.hastats.push_reading(reading, prev=prev)
             log.info("pushed the index to Home Assistant statistics (%s)", self.hastats.sid)
         except Exception as e:                           # noqa: BLE001
             log.warning("Home Assistant statistics push failed: %s", e)

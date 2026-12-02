@@ -70,7 +70,7 @@ def index_series_from_frames(path):
     return sorted(by_day.items())
 
 
-def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", statistic=None):
+def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", statistic=None, spread=False):
     """Builds the recorder/import_statistics command. rows: [(midnight_datetime, index_l), ...].
 
     The index is cumulative, so it is both the ``state`` and the running ``sum``; Home Assistant
@@ -78,13 +78,42 @@ def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", stati
 
     Home Assistant treats a period's ``sum`` as the total at the **end** of that period, and shows
     the consumption of the period starting at T as sum(T) - sum(previous). Our reading is the index at
-    **midnight** of its reception day D, i.e. the total at the *end of day D-1*. So each row is placed
+    **midnight** of its reception day D, i.e. the total at the *end of day D-1*. So a daily row is placed
     at the start of the previous day (D-1): the consumption of day D-1 then lands on day D-1, instead
     of a day late and bunched at midnight.
+
+    With ``spread=True``, each day is filled with 24 hourly rows interpolating the cumulative index
+    linearly between two consecutive daily readings, so a day's consumption is drawn evenly across its
+    hours instead of as one block at 00:00. (We have no sub-daily resolution, so this is a cosmetic even
+    split; the daily and monthly totals are identical.)
     """
     sid = statistic or statistic_id(meter)
     scale = 1e-3 if unit in ("m³", "m3") else 1         # the index is in litres
-    conv = (lambda v: round(v * scale, 3)) if scale != 1 else (lambda v: v)
+
+    def val(x):
+        v = x * scale
+        return round(v, 3) if isinstance(v, float) else v
+
+    def block(d, v):                                     # one daily point at the previous day's start
+        return {"start": (d - dt.timedelta(days=1)).isoformat(), "state": val(v), "sum": val(v)}
+
+    rows = sorted(rows)
+    stats = []
+    if spread:
+        for (ma, sa), (mb, sb) in zip(rows, rows[1:]):
+            if mb - ma == dt.timedelta(days=1):         # fill day `ma` (00:00 ma -> 00:00 mb) hour by hour
+                conso = sb - sa
+                for h in range(24):
+                    cum = sa + conso * (h + 1) / 24.0
+                    stats.append({"start": (ma + dt.timedelta(hours=h)).isoformat(),
+                                  "state": val(cum), "sum": val(cum)})
+            else:                                        # a gap: fall back to one daily block
+                stats.append(block(mb, sb))
+        if not stats:                                    # fewer than two readings: keep a daily point
+            stats = [block(d, v) for d, v in rows]
+    else:
+        stats = [block(d, v) for d, v in rows]
+
     return {
         "type": "recorder/import_statistics",
         "metadata": {
@@ -95,8 +124,7 @@ def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", stati
             "statistic_id": sid,
             "unit_of_measurement": unit,
         },
-        "stats": [{"start": (d - dt.timedelta(days=1)).isoformat(), "state": conv(v), "sum": conv(v)}
-                  for d, v in rows],
+        "stats": stats,
     }
 
 
@@ -241,11 +269,12 @@ class HAStats:
         self.meter = c["meter"]
         self.unit = c.get("ha_unit") or "L"
         self.sid = c.get("ha_statistic") or statistic_id(self.meter)
+        self.spread = bool(c.get("ha_spread"))
 
     def push_rows(self, rows, timeout=15):
         if not rows:
             return
-        msg = build_import_message(self.meter, rows, self.unit, statistic=self.sid)
+        msg = build_import_message(self.meter, rows, self.unit, statistic=self.sid, spread=self.spread)
         _ws_call(self.url, self.token, msg, timeout=timeout)
 
     def clear(self, timeout=15):
@@ -253,10 +282,13 @@ class HAStats:
         _ws_call(self.url, self.token,
                  {"type": "recorder/clear_statistics", "statistic_ids": [self.sid]}, timeout=timeout)
 
-    def push_reading(self, reading, timeout=15):
-        """Push the single day of one LoRa reading (index at midnight)."""
-        day = dt.datetime.fromisoformat(reading["index_time"])
-        self.push_rows([(day, reading["index_l"])], timeout=timeout)
+    def push_reading(self, reading, prev=None, timeout=15):
+        """Push the day a LoRa reading completes. `prev` (the previous reading) lets spread mode fill
+        that day's hours; without it, a single daily point is pushed."""
+        rows = [(dt.datetime.fromisoformat(reading["index_time"]), reading["index_l"])]
+        if prev:
+            rows.append((dt.datetime.fromisoformat(prev["index_time"]), prev["index_l"]))
+        self.push_rows(rows, timeout=timeout)
 
     def backfill(self, frames_path, timeout=30):
         """Replay every reading in frames.jsonl into statistics. Returns the rows pushed."""
@@ -278,6 +310,10 @@ def _main():
     ap.add_argument("--reset", action="store_true",
                     help="clear the statistic on Home Assistant first, then re-import from scratch")
     ap.add_argument("--dry-run", action="store_true", help="print what would be sent; connect to nothing")
+    ap.add_argument("--spread", dest="spread", action="store_true", default=None,
+                    help="spread each day's consumption over its 24 hours (overrides HA_SPREAD)")
+    ap.add_argument("--no-spread", dest="spread", action="store_false",
+                    help="one daily point per day (overrides HA_SPREAD)")
     ap.add_argument("--data", help="data directory (default: $DATA_DIR or /data)")
     args = ap.parse_args()
 
@@ -288,8 +324,9 @@ def _main():
         sys.exit(f"no readings found in {frames} (family-B meters send no clear reading)")
     log.info("%d daily readings, %s to %s", len(rows), rows[0][0].date(), rows[-1][0].date())
 
+    spread = c.get("ha_spread") if args.spread is None else args.spread
     sid = c.get("ha_statistic") or statistic_id(c["meter"])
-    msg = build_import_message(c["meter"], rows, c.get("ha_unit") or "L", statistic=sid)
+    msg = build_import_message(c["meter"], rows, c.get("ha_unit") or "L", statistic=sid, spread=spread)
     if args.dry_run:
         print(json.dumps(msg, indent=2))
         return

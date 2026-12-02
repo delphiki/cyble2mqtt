@@ -178,6 +178,14 @@ Rows are matched by timestamp, so the backfill and the twice-daily live push are
 day's consumption is dated on the day it was actually used (the reading, taken at midnight, is the total at the
 end of the previous day). Use `--reset` to re-import cleanly, e.g. after changing the unit.
 
+By default a day's consumption shows as a single block at 00:00 in the hourly graph (there's no sub-daily
+resolution). Set `HA_SPREAD=1` to spread it evenly across the 24 hours instead — purely cosmetic, daily and
+monthly totals are identical. After enabling it, re-import with `--reset` to redraw past days:
+
+```sh
+docker compose exec cyble2mqtt python3 hastats.py --backfill --reset --spread
+```
+
 ---
 
 ## Is my meter supported?
@@ -224,6 +232,7 @@ it says `Encrypted`, see [Encrypted meters (family B)](#encrypted-meters-family-
 | `HA_URL` | | Home Assistant base URL (e.g. `http://homeassistant.local:8123`); enables the statistics push with `HA_TOKEN` (see [Correct dates in the Energy dashboard](#correct-dates-in-the-energy-dashboard-optional)) |
 | `HA_TOKEN` | | Home Assistant long-lived access token |
 | `HA_UNIT` | `L` | unit of the pushed statistic (`L` or `m³`) |
+| `HA_SPREAD` | `0` | `1`: spread a day's consumption evenly over its 24 hours (nicer hourly graph) instead of one block at 00:00; daily/monthly totals are unchanged |
 | `HA_STATISTIC` | `cyble2mqtt:<address>_water` | override the statistic id |
 
 In the `/data` volume: `frames.jsonl` (every Homerider and LoRa frame from your module, for analysis) and

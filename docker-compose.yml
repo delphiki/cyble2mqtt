@@ -31,3 +31,4 @@ services:
       # real day so the Energy dashboard is correct (see .env and the README).
       HA_URL: "${HA_URL:-}"
       HA_TOKEN: "${HA_TOKEN:-}"
+      HA_SPREAD: "${HA_SPREAD:-0}"       # 1: spread a day's consumption over its 24 hours
