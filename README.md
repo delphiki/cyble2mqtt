@@ -274,7 +274,7 @@ minor, otherwise patch) — or you can force `patch`/`minor`/`major`. It then, i
 increments `VERSION` in `cyble2mqtt.py`, commits and tags the release (`vX.Y.Z`), and builds and pushes the
 multi-arch image to Docker Hub as `:X.Y.Z` **and** `:latest`.
 
-It needs two repository secrets, `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token). A
+It needs two repository secrets, `DOCKER_USERNAME` and `DOCKER_TOKEN` (a Docker Hub access token). A
 version already on Docker Hub is **never overwritten**. The commit is pushed to the default branch, so if that
 branch requires pull requests or signed commits, allow the Actions bot to push to it (or relax the rule).
 
