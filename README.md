@@ -267,20 +267,14 @@ No real meter data is used. Building for arm64 on an x86 machine needs QEMU; und
 tests run (`FULL_TESTS=0`), since LoRa demodulation is ~100× slower there. `FULL_ARM64=1 ./build.sh` runs
 them all (hours).
 
-Published images are built in CI: the **Publish Docker image** workflow (`.github/workflows/docker-publish.yml`)
-runs the tests, then builds and pushes a multi-arch image to Docker Hub. It needs two repository secrets,
-`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token). Two ways to publish, both versioned:
+Published images are built in CI by the **Release and publish** workflow (`.github/workflows/docker-publish.yml`).
+Run it by hand from the repository's **Actions** tab (*Run workflow*) and pick a bump — **patch**, **minor**
+or **major**. It then, in one go: runs the tests, increments `VERSION` in `cyble2mqtt.py`, commits and tags
+the release (`vX.Y.Z`), and builds and pushes the multi-arch image to Docker Hub as `:X.Y.Z` **and** `:latest`.
 
-- **Release a version** — bump `VERSION` in `cyble2mqtt.py`, commit, then push a matching tag:
-  ```sh
-  git tag v0.2.0 && git push origin v0.2.0
-  ```
-  The version comes from the tag and **must match** `VERSION` (the workflow fails otherwise), and `:latest`
-  is moved to it.
-- **By hand** — the **Actions** tab → *Run workflow*: it publishes the version read from `VERSION`
-  (optionally moving `:latest`).
-
-A version already on Docker Hub is **never overwritten** — bump `VERSION` for a new release.
+It needs two repository secrets, `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token). A
+version already on Docker Hub is **never overwritten**. The commit is pushed to the default branch, so if that
+branch requires pull requests or signed commits, allow the Actions bot to push to it (or relax the rule).
 
 ---
 
