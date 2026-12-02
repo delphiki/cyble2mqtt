@@ -267,6 +267,11 @@ No real meter data is used. Building for arm64 on an x86 machine needs QEMU; und
 tests run (`FULL_TESTS=0`), since LoRa demodulation is ~100× slower there. `FULL_ARM64=1 ./build.sh` runs
 them all (hours).
 
+Published images are built in CI: the **Publish Docker image** workflow (`.github/workflows/docker-publish.yml`)
+runs the tests, then builds and pushes a multi-arch image to Docker Hub. Trigger it by hand from the
+repository's **Actions** tab (*Run workflow*). It needs two repository secrets, `DOCKERHUB_USERNAME` and
+`DOCKERHUB_TOKEN` (a Docker Hub access token).
+
 ---
 
 ## Encrypted meters (family B)
