@@ -26,7 +26,7 @@ import hastats
 import homerider
 import lora
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 NFFT, SEGS = 1024, 32
 BLOCK = NFFT * SEGS                     # samples per block (≈ 14 ms at 2.4 MS/s)
 WIN = np.hanning(NFFT).astype(np.float32)
