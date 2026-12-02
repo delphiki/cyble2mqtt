@@ -171,9 +171,12 @@ container — it reads `frames.jsonl`:
 ```sh
 docker compose exec cyble2mqtt python3 hastats.py --backfill
 docker compose exec cyble2mqtt python3 hastats.py --backfill --dry-run   # preview, sends nothing
+docker compose exec cyble2mqtt python3 hastats.py --backfill --reset     # wipe the statistic first, then re-import
 ```
 
-Rows are matched by timestamp, so the backfill and the twice-daily live push are both safe to repeat.
+Rows are matched by timestamp, so the backfill and the twice-daily live push are both safe to repeat. Each
+day's consumption is dated on the day it was actually used (the reading, taken at midnight, is the total at the
+end of the previous day). Use `--reset` to re-import cleanly, e.g. after changing the unit.
 
 ---
 

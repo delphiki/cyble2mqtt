@@ -71,10 +71,16 @@ def index_series_from_frames(path):
 
 
 def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", statistic=None):
-    """Builds the recorder/import_statistics command. rows: [(datetime, index_l), ...].
+    """Builds the recorder/import_statistics command. rows: [(midnight_datetime, index_l), ...].
 
     The index is cumulative, so it is both the ``state`` and the running ``sum``; Home Assistant
     derives each period's consumption from the jump to the next row.
+
+    Home Assistant treats a period's ``sum`` as the total at the **end** of that period, and shows
+    the consumption of the period starting at T as sum(T) - sum(previous). Our reading is the index at
+    **midnight** of its reception day D, i.e. the total at the *end of day D-1*. So each row is placed
+    at the start of the previous day (D-1): the consumption of day D-1 then lands on day D-1, instead
+    of a day late and bunched at midnight.
     """
     sid = statistic or statistic_id(meter)
     scale = 1e-3 if unit in ("m³", "m3") else 1         # the index is in litres
@@ -89,7 +95,8 @@ def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", stati
             "statistic_id": sid,
             "unit_of_measurement": unit,
         },
-        "stats": [{"start": d.isoformat(), "state": conv(v), "sum": conv(v)} for d, v in rows],
+        "stats": [{"start": (d - dt.timedelta(days=1)).isoformat(), "state": conv(v), "sum": conv(v)}
+                  for d, v in rows],
     }
 
 
@@ -241,6 +248,11 @@ class HAStats:
         msg = build_import_message(self.meter, rows, self.unit, statistic=self.sid)
         _ws_call(self.url, self.token, msg, timeout=timeout)
 
+    def clear(self, timeout=15):
+        """Delete the statistic on Home Assistant (used before a clean re-import)."""
+        _ws_call(self.url, self.token,
+                 {"type": "recorder/clear_statistics", "statistic_ids": [self.sid]}, timeout=timeout)
+
     def push_reading(self, reading, timeout=15):
         """Push the single day of one LoRa reading (index at midnight)."""
         day = dt.datetime.fromisoformat(reading["index_time"])
@@ -263,6 +275,8 @@ def _main():
     ap = argparse.ArgumentParser(description="Push the meter index to Home Assistant statistics on the right day.")
     ap.add_argument("--backfill", action="store_true",
                     help="replay every reading in frames.jsonl (the default action)")
+    ap.add_argument("--reset", action="store_true",
+                    help="clear the statistic on Home Assistant first, then re-import from scratch")
     ap.add_argument("--dry-run", action="store_true", help="print what would be sent; connect to nothing")
     ap.add_argument("--data", help="data directory (default: $DATA_DIR or /data)")
     args = ap.parse_args()
@@ -281,6 +295,10 @@ def _main():
         return
     if not (c["ha_url"] and c["ha_token"]):
         sys.exit("HA_URL and HA_TOKEN must be set (a Home Assistant long-lived access token)")
+    if args.reset:
+        _ws_call(c["ha_url"], c["ha_token"],
+                 {"type": "recorder/clear_statistics", "statistic_ids": [sid]}, timeout=30)
+        log.info("cleared statistic %s", sid)
     _ws_call(c["ha_url"], c["ha_token"], msg, timeout=30)
     log.info("pushed %d rows to statistic %s", len(rows), sid)
 

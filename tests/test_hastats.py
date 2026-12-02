@@ -92,13 +92,24 @@ class SeriesAndMessage(unittest.TestCase):
         self.assertTrue(meta["has_sum"])
         self.assertFalse(meta["has_mean"])
         self.assertEqual(meta["unit_of_measurement"], "L")
-        self.assertEqual(msg["stats"], [{"start": "2026-11-27T00:00:00+01:00", "state": 554447, "sum": 554447}])
+        # the index at midnight of day D is the total at the end of D-1, so it is placed at D-1's start
+        self.assertEqual(msg["stats"], [{"start": "2026-11-26T00:00:00+01:00", "state": 554447, "sum": 554447}])
 
     def test_build_message_m3(self):
         d = dt.datetime.fromisoformat("2026-11-27T00:00:00+01:00")
         msg = hastats.build_import_message("123456789abc", [(d, 554447)], unit="m³")
         self.assertEqual(msg["metadata"]["unit_of_measurement"], "m³")
+        self.assertEqual(msg["stats"][0]["start"], "2026-11-26T00:00:00+01:00")   # shifted to the previous day
         self.assertEqual(msg["stats"][0]["sum"], 554.447)
+
+    def test_consumption_lands_on_the_right_day(self):
+        # Readings: index at midnight of 27, 28, 29 Nov. Consumption of the 27th = idx(28)-idx(27) = 451.
+        rows = [(dt.datetime.fromisoformat(f"2026-11-{d}T00:00:00+01:00"), v)
+                for d, v in [(27, 554447), (28, 554898), (29, 555272)]]
+        stats = {s["start"][:10]: s["sum"] for s in hastats.build_import_message("m", rows)["stats"]}
+        # HA shows, for the period starting at day X 00:00, sum(X) - sum(X-1)
+        day27 = stats["2026-11-27"] - stats["2026-11-26"]
+        self.assertEqual(day27, 451)                                               # consumption of the 27th, on the 27th
 
 
 class WebSocketCall(unittest.TestCase):
