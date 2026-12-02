@@ -337,7 +337,7 @@ def _main():
                  {"type": "recorder/clear_statistics", "statistic_ids": [sid]}, timeout=30)
         log.info("cleared statistic %s", sid)
     _ws_call(c["ha_url"], c["ha_token"], msg, timeout=30)
-    log.info("pushed %d rows to statistic %s", len(rows), sid)
+    log.info("pushed %d rows (%d days) to statistic %s", len(msg["stats"]), len(rows), sid)
 
 
 if __name__ == "__main__":
