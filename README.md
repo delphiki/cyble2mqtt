@@ -347,9 +347,12 @@ is a starting point for the community, not a crack.
 If you run Home Assistant OS/Supervised, you can install cyble2mqtt as an **add-on** instead of managing
 Compose yourself — same program, configured from the UI, MQTT wired up automatically.
 
+[![Open your Home Assistant instance and show the add add-on repository dialog with a specific repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fdelphiki%2Fcyble2mqtt)
+
 1. Install the **Mosquitto broker** add-on if you don't have an MQTT broker yet.
-2. **Settings → Add-ons → Add-on store → ⋮ (top right) → Repositories**, add:
-   `https://github.com/delphiki/cyble2mqtt`
+2. Add this add-on repository: click the button above (it opens your Home Assistant with the URL
+   pre-filled), or go to **Settings → Add-ons → Add-on store → ⋮ (top right) → Repositories** and add
+   `https://github.com/delphiki/cyble2mqtt` by hand.
 3. Install **cyble2mqtt** from the store. It pulls the prebuilt image (no build on the device).
 4. In its **Configuration** tab, set `meter`, then **Start**. USB access, the broker, and the Energy-dashboard
    statistics are handled for you (`usb: true`, `services: mqtt:need`, `homeassistant_api: true`).
