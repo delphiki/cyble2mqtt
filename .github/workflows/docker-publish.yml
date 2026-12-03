@@ -118,4 +118,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           v="v${{ steps.v.outputs.version }}"
-          gh release create "$v" --title "$v" --generate-notes
+          prev=$(git describe --tags --abbrev=0 "$v^" 2>/dev/null || true)
+          range="${prev:+$prev..}$v"
+          feat=""; fix=""; other=""
+          while IFS=$'\t' read -r subj hash; do
+            case "$subj" in
+              "chore: release"*) ;;
+              feat*) feat="${feat}- ${subj#*: } ($hash)"$'\n' ;;
+              fix*)  fix="${fix}- ${subj#*: } ($hash)"$'\n' ;;
+              *)     other="${other}- ${subj} ($hash)"$'\n' ;;
+            esac
+          done < <(git log $range --no-merges --pretty=$'%s\t%h')
+          {
+            [ -n "$feat" ]  && printf '### ✨ Features\n\n%s\n' "$feat"
+            [ -n "$fix" ]   && printf '### 🐛 Fixes\n\n%s\n' "$fix"
+            [ -n "$other" ] && printf '### 🔧 Other\n\n%s\n' "$other"
+            [ -n "$prev" ]  && printf '**Full Changelog**: %s/compare/%s...%s\n' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$prev" "$v"
+          } > notes.md
+          gh release create "$v" --title "$v" --notes-file notes.md
+          rm -f notes.md
