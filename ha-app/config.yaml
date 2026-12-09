@@ -2,7 +2,7 @@
 # (delphiki/cyble2mqtt:<version>) instead of building locally; the same code reads /data/options.json
 # and gets the MQTT broker credentials from the Supervisor on its own (services: mqtt:need).
 name: cyble2mqtt
-version: "0.3.1"
+version: "0.4.0"
 slug: cyble2mqtt
 description: Itron Cyble G3-ITR water meter (Homerider 868 MHz) to MQTT, with an RTL-SDR dongle
 url: https://github.com/delphiki/cyble2mqtt
