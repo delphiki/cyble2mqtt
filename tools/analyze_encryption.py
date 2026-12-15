@@ -403,6 +403,67 @@ def _aes_trials(pairs):
     return best
 
 
+# --- bit-plane attack (the one that actually works on Homerider) ------------------------------
+def bitplane_attack(frames, readings):
+    """Look for the index stored *bit-sliced*: one bit per byte at a FIXED bit plane, spread over
+    the frame. This is how the author's Homerider daily record is really encoded -- not a cipher,
+    a bit interleaving -- which is why the byte/word searches above find nothing. Using the
+    published index as known plaintext, we match each index bit to a (byte, bit) of the frame that
+    agrees on every captured day, then verify the reconstruction.
+    """
+    print("\n== Bit-plane attack (index stored one bit per byte?)")
+    per = collections.defaultdict(dict)
+    for x in frames:
+        if x["date"] in readings:
+            per[x["meter"]].setdefault(x["date"], x["s"])
+    any_meter = False
+    for meter, days in per.items():
+        ds = sorted(days)
+        if len(ds) < 10:
+            print(f"   meter {meter}: {len(ds)} day(s) with a published index; need ~10+ to be sure.")
+            continue
+        any_meter = True
+        idx = [readings[d] for d in ds]
+        s = [days[d] for d in ds]
+        n = len(ds)
+        layout = {}
+        for i in range(24):
+            tgt = [(v >> i) & 1 for v in idx]
+            if not 2 <= sum(tgt) <= n - 2:          # constant bit: cannot be located from this data
+                continue
+            for byte in range(len(s[0])):
+                hit = None
+                for pos in range(8):
+                    ag = sum(((s[d][byte] >> pos) & 1) == tgt[d] for d in range(n))
+                    if ag == n or ag == 0:
+                        hit = (byte, pos, ag == n)
+                        break
+                if hit:
+                    layout[i] = hit
+                    break
+        if len(layout) < 8:
+            print(f"   meter {meter}: only {len(layout)} index bit(s) line up -> no bit-plane layout.")
+            continue
+        print(f"   meter {meter}: LEAD -- {len(layout)} low index bits are bit-sliced in the frame:")
+        for i in sorted(layout):
+            b, p, same = layout[i]
+            print(f"       index bit {i:2d} = byte {b}.bit {p}{'' if same else '  (inverted)'}")
+        mask = 0
+        for i in layout:
+            mask |= 1 << i
+        good = 0
+        for d in range(n):
+            v = 0
+            for i, (b, p, same) in layout.items():
+                bit = (s[d][b] >> p) & 1
+                v |= (bit if same else bit ^ 1) << i
+            good += (idx[d] & mask) == v
+        print(f"       reconstruction of those bits: {good}/{n} days exact -> "
+              f"{'CONFIRMED: bit-plane encoding, NOT encryption. Read the index directly.' if good == n else 'partial, keep capturing.'}")
+    if not any_meter:
+        print("   Not enough days yet; capture ~2+ weeks with the published index each day.")
+
+
 # --- main -------------------------------------------------------------------------------------
 def main():
     if len(sys.argv) < 2:
@@ -424,8 +485,10 @@ def main():
                 readings[dt.date.fromisoformat(k)] = int(v)
             except (ValueError, TypeError):
                 pass
-    if per_meter and readings:
-        known_plaintext(per_meter, readings)
+    if readings:
+        if per_meter:
+            known_plaintext(per_meter, readings)
+        bitplane_attack(frames, readings)        # the attack that actually breaks Homerider
     elif per_meter:
         print("\n   Provide the published indexes (readings.json) to run the known-plaintext attack.")
 

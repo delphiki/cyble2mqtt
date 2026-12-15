@@ -36,8 +36,10 @@ Your module transmits twice a day (around 08:55 and 20:55). Each time, it sends:
 
 - a **LoRa frame** (~24–40 s before the main one) that is **not encrypted** — it carries the **index at
   midnight** and **yesterday's consumption**, in litres. This is what cyble2mqtt reads for your meter.
-- a **Homerider / wM-Bus frame**, whose useful content is encrypted. cyble2mqtt decodes its header for
-  diagnostics (signal, counter, radio path) and uses it to tell meter *families* apart.
+- a **Homerider / wM-Bus frame** in a proprietary format, used for diagnostics (signal, counter, radio
+  path) and to tell meter *families* apart. It is **not** encrypted: it carries the same reading, bit-plane
+  interleaved, now reverse-engineered (see [Encrypted meters (family B)](#encrypted-meters-family-b)).
+  cyble2mqtt reads the LoRa frame for the index today; the Homerider decoder opens the door to no-LoRa meters.
 
 A nearby Homerider repeater relays the frame ~4 s later; cyble2mqtt keeps the cleanest copy.
 
@@ -213,9 +215,12 @@ There are two families of modules:
 
 - **Family A** — broadcasts the reading in clear over LoRa. **Fully supported**: you get Index and
   Consumption. The **Meter mode** sensor shows `Clear (LoRa)`.
-- **Family B** — never sends the LoRa frame; the reading stays encrypted inside the Homerider frame.
-  cyble2mqtt still reports that the meter is alive (signal, transmissions), but **no Index is available**.
-  The **Meter mode** sensor shows `Encrypted`.
+- **Family B** — never sends the LoRa frame. The reading is still *in* the Homerider frame, bit-plane
+  interleaved, and cyble2mqtt now decodes it (see [Encrypted meters (family B)](#encrypted-meters-family-b)):
+  you get Consumption, Temperature and the night figures out of the box, and the **absolute Index** too once
+  you set `INDEX_ANCHOR` to your current reading (the Homerider frame only carries its low 16 bits). This
+  decoding is **experimental** — verified on the author's family-A meter and believed fleet-wide, but not yet
+  confirmed on a real family-B meter. The **Meter mode** sensor shows `Encrypted`.
 
 So after the first transmission, just look at **Meter mode**. If it says `Clear (LoRa)`, you're all set. If
 it says `Encrypted`, see [Encrypted meters (family B)](#encrypted-meters-family-b).
@@ -238,7 +243,8 @@ it says `Encrypted`, see [Encrypted meters (family B)](#encrypted-meters-family-
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MQTT_PREFIX` | `cyble2mqtt` | topic root: `cyble2mqtt/<address>/reading`, `/state`, `/frame`, `/silent`, `/availability` |
+| `MQTT_PREFIX` | `cyble2mqtt` | topic root: `cyble2mqtt/<address>/reading`, `/homerider`, `/state`, `/frame`, `/silent`, `/availability` |
+| `INDEX_ANCHOR` | | current reading in litres, read once from the utility: lifts the 16-bit index decoded from the Homerider frame to an absolute value on a family-B meter (family A anchors on the LoRa reading automatically) |
 | `DISCOVERY_PREFIX` | `homeassistant` | Home Assistant discovery prefix |
 | `SILENCE_MAX_H` | `13` | hours of silence before the "Module silent" alert |
 | `SAVE_IQ` | `0` | `1`: also keep the raw IQ of each frame from the module in `/data/iq/` (grows fast) |
@@ -312,8 +318,9 @@ branch requires pull requests or signed commits, allow the Actions bot to push t
 
 ## Encrypted meters (family B)
 
-Some modules don't send the clear LoRa frame; their reading sits, encrypted, inside the Homerider frame.
-`tools/analyze_encryption.py` is there for anyone who wants to work on those — it runs locally and sends
+Here "encrypted" is just what the **Meter mode** sensor shows when no clear LoRa frame is seen — it doesn't
+mean the Homerider frame is AES. For those modules the Homerider frame is the only thing on the air.
+`tools/analyze_encryption.py` is there for anyone who wants to work on them — it runs locally and sends
 nothing:
 
 ```sh
@@ -324,21 +331,61 @@ python3 tools/analyze_encryption.py /data/frames.jsonl readings.json # + known-p
 `readings.json` maps dates to the index **in litres at midnight**, read from your utility's website, e.g.
 `{"2026-11-27": 554447, ...}`. The more days (aim for 2–4 weeks), the stronger the analysis.
 
-Two things worth knowing before spending effort here:
+### What a deep analysis of the author's own Homerider frames found
 
-- **The key exists, and the utility holds it.** The Eau du Grand Lyon / Birdz contract states that each
-  module has its own wM-Bus encryption and authentication keys, and that a copy is given to the utility.
-  In France the utility is now a public body, so a customer can request their own meter's key (GDPR right of
-  access / CADA). That — not brute force — is the realistic way to get one.
-- **A key alone isn't enough here.** The Homerider frame is *not* standard OMS wM-Bus: its CI field is
-  `0x53` (a standard encrypted telegram uses `0x7A`/`0x8A`), so the transport layer and how the key is
-  applied are proprietary. Tools like wmbusmeters report "driver: unknown" (see wmbusmeters issue #2069) and
-  can't use the key directly. Decoding a family-B meter would need both the key **and** Birdz's proprietary
-  layer. cyble2mqtt therefore ships **no** wM-Bus key option — on these frames it wouldn't work and would
-  only give false hope.
+The author's meter is family A, so its reading is in the LoRa frame — but its Homerider frame was analysed in
+full (Dec 2026, restricted to its own address) to see whether anything useful hides there. Three results,
+each reproducible from `frames.jsonl`:
 
-On the author's own captures, family-B readings are genuinely encrypted (AES-128, per-meter key). This tool
-is a starting point for the community, not a crack.
+- **It is not AES-encrypted.** `wmbusmeters --analyze` reads the transport header as `not-encrypted`, and the
+  payload shows no per-message randomisation: the 08:55 and 20:55 frames of the same day share whole 16-byte
+  blocks byte-for-byte and differ only at a few fixed byte positions — something no block cipher (ECB, CBC, or
+  CTR with a per-message IV) can produce.
+- **It is a proprietary format, not standard OMS.** The CI field is `0x53`, which no public tool decodes
+  (`wmbusmeters` 3.1.1 ships 131 drivers, none for HRS/Homerider — "Auto driver: not found"). A standard
+  encrypted telegram uses `0x7A`/`0x8A`; `0x53` is Birdz's own transport. (NB: the on-air frame is wM-Bus
+  format A, with CRC bytes interleaved — strip them, or wmbusmeters reads a CRC byte as the CI field.)
+- **It carries the reading — bit-plane interleaved.** The index, yesterday's consumption, temperature and the
+  night figures are all in there, but stored one *bit* per byte at a fixed bit position, spread across two
+  8-byte runs — not as contiguous integers, which is why every byte/word search had failed. A bit-by-bit
+  (GF(2)) correlation of each index bit against each frame bit found the layout at once, and it reconstructs
+  **all five fields exactly, 14/14 days**, against the independent LoRa reading. `homerider.decode_daily()`
+  implements it:
+
+  | Bit plane | Field | Bytes (of the 234-byte payload) |
+  |---|---|---|
+  | bit 5 | **water index** (low 16 bits, litres) | 153,151,…,139 (bits 0–7) then 169,167,…,155 (bits 8–15) |
+  | bit 3 | **yesterday's consumption** | 169,167,…,155 (+ bits 8/9 at byte 144/142, bit 2) |
+  | bit 1 | night flow | 153…139 then 169…155 |
+  | bit 0 | night-measurement time | 153…139 then 169…155 |
+  | bit 5 | temperature (0.1 °C) | 185,183,…,175 |
+
+So the Homerider payload is **not a cipher at all** — it is a proprietary bit encoding, and it is now broken.
+
+### What that means for a no-LoRa meter
+
+This is the real payoff, and cyble2mqtt now **does it live**: `homerider.decode_daily()` is wired into the
+decode loop. On a family-B meter the Homerider frame drives the **Index**, **Consumption yesterday**,
+**Temperature** and night sensors — the same entities a family-A meter gets from LoRa — and every decoded
+frame is also published on `cyble2mqtt/<address>/homerider`. On family A the decode runs too, as a live
+cross-check against the LoRa reading (it logs if they ever diverge). Three honest caveats:
+
+- **Verified on the author's family-A meter only.** The layout is believed common across the fleet but needs
+  confirming on a real family-B capture. Run `python3 tools/analyze_encryption.py frames.jsonl readings.json`:
+  its **bit-plane attack** rediscovers and verifies the layout on *your* frames from your published indexes.
+- **Only the low 16 bits of the index are pinned down** (they wrap every 65 536 L, ~4 months). The high bits
+  were constant over the 14-day capture, so set **`INDEX_ANCHOR`** to your current reading in litres once (from
+  the utility) to get the absolute index; from then on cyble2mqtt tracks the roll-overs. On family A the anchor
+  is the LoRa frame, automatically. Without an anchor, Consumption/Temperature/night still work; only the
+  absolute Index waits.
+- **Consumption yesterday is 10 bits** in the observed range (0–1023 L/day), which covered every day seen;
+  a day above that would need more capture to pin the higher bits.
+
+(The separate UK HRS capture — wmbusmeters issue #2069, a *different* config with CI `0x8C` — *is* flagged
+encrypted by wmbusmeters, so the bit-plane decoder is for the `0x53` Homerider format, not necessarily that
+one.)
+
+This is community reverse-engineering, verified against ground truth — not a key, and no key needed.
 
 ---
 

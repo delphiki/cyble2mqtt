@@ -38,6 +38,44 @@ def homerider_payload(counter=5, relayed=False, sender=None):
     return bytes(s)
 
 
+# fictional daily figures, encoded through the proprietary bit-plane layout (see homerider.decode_daily)
+DAILY = {"index16": 0xBEEF, "yesterday_l": 777, "temperature_dc": 0x67,   # 10.3 °C
+         "night_flow": 0x5A3, "night_time_s": 0x1D2C}
+
+
+def encode_daily(payload, index16=DAILY["index16"], yesterday_l=DAILY["yesterday_l"],
+                 temperature_dc=DAILY["temperature_dc"], night_flow=DAILY["night_flow"],
+                 night_time_s=DAILY["night_time_s"]):
+    """Inverse of homerider.decode_daily: write the fictional figures bit by bit into a payload.
+
+    Each measurement is stored one bit per byte at a fixed bit position, across two runs of odd
+    offsets (bytes 153..139 and 169..155) plus the temperature bytes 185..175.
+    """
+    s = bytearray(payload)
+
+    def put(byte, plane, bit):
+        s[byte] = (s[byte] & ~(1 << plane)) | ((bit & 1) << plane)
+
+    for k in range(8):                                   # index: low 8 bits on run 1, high 8 on run 2
+        put(153 - 2 * k, 5, index16 >> k)
+        put(169 - 2 * k, 5, index16 >> (8 + k))
+    for k in range(8):                                   # yesterday: 8 bits on run 2, +2 bits on bytes 144/142
+        put(169 - 2 * k, 3, yesterday_l >> k)
+    put(144, 2, yesterday_l >> 8)
+    put(142, 2, yesterday_l >> 9)
+    for k in range(6):                                   # temperature: 6 bits (bit 6 / 0x40 is implicit)
+        put(185 - 2 * k, 5, temperature_dc >> k)
+    for k in range(8):                                   # night flow: 8 bits + 3 high bits
+        put(153 - 2 * k, 1, night_flow >> k)
+    for k in range(3):
+        put(169 - 2 * k, 1, night_flow >> (8 + k))
+    for k in range(8):                                   # night time: 8 bits + 6 high bits
+        put(153 - 2 * k, 0, night_time_s >> k)
+    for k in range(6):
+        put(169 - 2 * k, 0, night_time_s >> (8 + k))
+    return bytes(s)
+
+
 def homerider_raw(payload):
     """Adds the little-endian CRC-16 after each block (10 bytes, then 16)."""
     out, i, n = bytearray(), 0, 10
