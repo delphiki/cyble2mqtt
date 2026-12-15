@@ -149,17 +149,21 @@ A **"Water meter"** device with:
 | **Index** | meter reading at midnight, in litres (`total_increasing`, usable in the Energy dashboard — but for consumption to land on the right day see [Correct dates in the Energy dashboard](#correct-dates-in-the-energy-dashboard-optional)) |
 | **Consumption yesterday** | litres used the previous day |
 | **Index date** | the midnight the index refers to |
-| **Meter mode** | `Clear (LoRa)` or `Encrypted` — whether your reading can be read (see below). Attributes: `family` (A/B), `has_lora` |
+| **Meter mode** | `LoRa (clear)` or `Homerider (decoded)` — how the reading is obtained (see below). Attributes: `family` (A/B), `has_lora` |
 | **Last transmission** | time of the last transmission received (the module transmits every 12 h) |
 | **Signal** | level of the direct frame, in dB above the noise floor |
 | **Radio path** | `direct`, `relay` or `direct + relay` |
 | **Transmission counter** | counter that goes up by 1 at each transmission (0–15) |
 | **Frame type** | `daily`, `other` or `damaged`; attributes: raw frames in hex and per-block CRC status |
 | **Module silent** | a *problem* alert when nothing is received for `SILENCE_MAX_H` hours |
+| **Temperature** | water temperature in °C (diagnostic) |
+| **Night flow** | the nightly low-flow figure (diagnostic) |
+| **Night measurement time** | the time of that nightly measurement (diagnostic) |
 
-Three extra fields are decoded only as **hypotheses** (temperature, a night-flow figure, and the time of a
-nightly measurement). They're published as diagnostic sensors, **disabled by default** — enable them in HA
-if you want to help confirm them over time.
+Temperature, night flow and night time used to be labelled *hypotheses*: cross-decoding the Homerider frame
+**confirmed** them (14/14), so they are now plain diagnostic sensors. One more diagnostic, **Index
+(Homerider)**, is decoded straight from the Homerider frame and disabled by default — on a family-A meter it
+is a live cross-check of **Index** against LoRa; on a family-B meter **Index** itself comes from it.
 
 ---
 
@@ -214,16 +218,16 @@ docker compose exec cyble2mqtt python3 hastats.py --backfill --reset --spread
 There are two families of modules:
 
 - **Family A** — broadcasts the reading in clear over LoRa. **Fully supported**: you get Index and
-  Consumption. The **Meter mode** sensor shows `Clear (LoRa)`.
+  Consumption. The **Meter mode** sensor shows `LoRa (clear)`.
 - **Family B** — never sends the LoRa frame. The reading is still *in* the Homerider frame, bit-plane
   interleaved, and cyble2mqtt now decodes it (see [Encrypted meters (family B)](#encrypted-meters-family-b)):
   you get Consumption, Temperature and the night figures out of the box, and the **absolute Index** too once
   you set `INDEX_ANCHOR` to your current reading (the Homerider frame only carries its low 16 bits). This
   decoding is **experimental** — verified on the author's family-A meter and believed fleet-wide, but not yet
-  confirmed on a real family-B meter. The **Meter mode** sensor shows `Encrypted`.
+  confirmed on a real family-B meter. The **Meter mode** sensor shows `Homerider (decoded)`.
 
-So after the first transmission, just look at **Meter mode**. If it says `Clear (LoRa)`, you're all set. If
-it says `Encrypted`, see [Encrypted meters (family B)](#encrypted-meters-family-b).
+So after the first transmission, just look at **Meter mode**. If it says `LoRa (clear)`, you're all set. If
+it says `Homerider (decoded)`, see [Encrypted meters (family B)](#encrypted-meters-family-b).
 
 ---
 
@@ -318,10 +322,10 @@ branch requires pull requests or signed commits, allow the Actions bot to push t
 
 ## Encrypted meters (family B)
 
-Here "encrypted" is just what the **Meter mode** sensor shows when no clear LoRa frame is seen — it doesn't
-mean the Homerider frame is AES. For those modules the Homerider frame is the only thing on the air.
-`tools/analyze_encryption.py` is there for anyone who wants to work on them — it runs locally and sends
-nothing:
+"Encrypted meters" is a historical name: these modules (**Meter mode** `Homerider (decoded)`) never looked
+encrypted at all — the Homerider frame, the only thing they put on the air, carries the reading bit-plane
+interleaved, and cyble2mqtt now decodes it. `tools/analyze_encryption.py` is there for anyone who wants to
+verify or extend that on their own meter — it runs locally and sends nothing:
 
 ```sh
 python3 tools/analyze_encryption.py /data/frames.jsonl               # describe what the frames contain
