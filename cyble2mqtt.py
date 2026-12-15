@@ -156,10 +156,10 @@ class Output:
                      "value_template": "{{ value_json.meter_mode }}", "entity_category": "diagnostic",
                      "json_attributes_topic": st,
                      "json_attributes_template": "{{ {'family': value_json.family, 'has_lora': value_json.has_lora} | tojson }}",
-                     "icon": "mdi:lock-open-variant-outline"})
+                     "icon": "mdi:radio-tower"})
         self._entity("binary_sensor", "silent", {"name": "Module silent", "state_topic": f"{self.base}/silent",
                      "device_class": "problem", "payload_on": "ON", "payload_off": "OFF"})
-        rd = f"{self.base}/reading"                  # from the LoRa frame: reading at midnight
+        rd = f"{self.base}/reading"                  # reading at midnight: LoRa on family A, Homerider on family B
         self._entity("sensor", "index", {"name": "Index", "state_topic": rd,
                      "value_template": "{{ value_json.index_l }}", "unit_of_measurement": "L",
                      "device_class": "water", "state_class": "total_increasing", "icon": "mdi:water"})
@@ -169,28 +169,24 @@ class Output:
         self._entity("sensor", "index_time", {"name": "Index date", "state_topic": rd,
                      "value_template": "{{ value_json.index_time }}", "device_class": "timestamp",
                      "entity_category": "diagnostic"})
-        # Unconfirmed hypotheses, published as diagnostics to confirm (or drop) over a few weeks.
-        self._entity("sensor", "guess_temperature", {"name": "Temperature (hypothesis)", "state_topic": rd,
+        # Confirmed by cross-decoding the Homerider frame (14/14): the water temperature and the nightly
+        # low-flow measurement. Kept as diagnostics; the object ids keep the historical "guess_" prefix.
+        self._entity("sensor", "guess_temperature", {"name": "Temperature", "state_topic": rd,
                      "value_template": "{{ value_json.guess_temperature_c }}", "unit_of_measurement": "°C",
-                     "device_class": "temperature", "entity_category": "diagnostic", "enabled_by_default": False,
-                     "icon": "mdi:thermometer-water"})
-        self._entity("sensor", "guess_flow", {"name": "Flow figure (hypothesis)", "state_topic": rd,
+                     "device_class": "temperature", "entity_category": "diagnostic", "icon": "mdi:thermometer-water"})
+        self._entity("sensor", "guess_flow", {"name": "Night flow", "state_topic": rd,
                      "value_template": "{{ value_json.guess_flow }}", "entity_category": "diagnostic",
-                     "enabled_by_default": False, "icon": "mdi:water-percent"})
-        self._entity("sensor", "guess_night_time", {"name": "Night measurement time (hypothesis)", "state_topic": rd,
+                     "icon": "mdi:water-percent"})
+        self._entity("sensor", "guess_night_time", {"name": "Night measurement time", "state_topic": rd,
                      "value_template": "{{ value_json.guess_night_time }}", "device_class": "timestamp",
-                     "entity_category": "diagnostic", "enabled_by_default": False})
+                     "entity_category": "diagnostic"})
         # Decoded straight from the Homerider frame (bit-plane layout, see homerider.decode_daily):
-        # the reading source on a family-B meter, and a live cross-check against LoRa on family A.
+        # the reading source on a family-B meter, and a live cross-check of the index against LoRa on family A.
         hm = f"{self.base}/homerider"
         self._entity("sensor", "hr_index", {"name": "Index (Homerider)", "state_topic": hm,
                      "value_template": "{{ value_json.index_l }}", "unit_of_measurement": "L",
                      "device_class": "water", "state_class": "total_increasing", "entity_category": "diagnostic",
                      "enabled_by_default": False, "icon": "mdi:water-check"})
-        self._entity("sensor", "hr_temperature", {"name": "Temperature (Homerider)", "state_topic": hm,
-                     "value_template": "{{ value_json.temperature_c }}", "unit_of_measurement": "°C",
-                     "device_class": "temperature", "entity_category": "diagnostic", "enabled_by_default": False,
-                     "icon": "mdi:thermometer-water"})
 
     def close(self):
         if self.client:
@@ -506,13 +502,13 @@ class Decoder:
         # content: the copy with the fewest wrong blocks (the relayed copy is identical beyond the header)
         best = min((x for x in (d, r) if x), key=lambda x: x["bad"])
         ftype = homerider.frame_type(best["h"]["payload"]) if not best["bad"] else "damaged"
-        # Family A broadcasts the reading in clear (LoRa), B keeps it encrypted. A seen LoRa reading
-        # proves A even if this frame's markers are unclear.
+        # Family A broadcasts the reading over LoRa, B does not (its reading is decoded from the
+        # Homerider frame instead). A seen LoRa reading proves A even if this frame's markers are unclear.
         has_lora = bool(self.state.get("reading"))
         fam = homerider.family(best["h"]["payload"]) if not best["bad"] else None
         if fam is None and has_lora:
             fam = "A"
-        mode = {"A": "Clear (LoRa)", "B": "Encrypted"}.get(fam, "unknown")
+        mode = {"A": "LoRa (clear)", "B": "Homerider (decoded)"}.get(fam, "unknown")
         when = dt.datetime.fromtimestamp(e["t0"]).astimezone().isoformat(timespec="seconds")
         state = {"last_transmission": when, "signal": d["level"] if d else None,
                  "signal_relay": r["level"] if r else None, "transmission_counter": ref["h"]["counter"],
