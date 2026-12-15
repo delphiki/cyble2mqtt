@@ -68,6 +68,9 @@ def config():
         "ha_url": get("HA_URL"), "ha_token": get("HA_TOKEN"),
         "ha_unit": get("HA_UNIT", "L"), "ha_statistic": get("HA_STATISTIC"),
         "ha_spread": str(get("HA_SPREAD", "0")).lower() in ("1", "true", "yes"),
+        # Current index in litres, read once from the utility: anchors the absolute index decoded
+        # from the Homerider frame on a meter that has no clear LoRa frame (family B). See README.
+        "index_anchor": int(get("INDEX_ANCHOR", 0)) or None,
     }
     if not c["mqtt_host"] and os.environ.get("SUPERVISOR_TOKEN"):   # app: broker credentials provided
         try:
@@ -177,6 +180,17 @@ class Output:
         self._entity("sensor", "guess_night_time", {"name": "Night measurement time (hypothesis)", "state_topic": rd,
                      "value_template": "{{ value_json.guess_night_time }}", "device_class": "timestamp",
                      "entity_category": "diagnostic", "enabled_by_default": False})
+        # Decoded straight from the Homerider frame (bit-plane layout, see homerider.decode_daily):
+        # the reading source on a family-B meter, and a live cross-check against LoRa on family A.
+        hm = f"{self.base}/homerider"
+        self._entity("sensor", "hr_index", {"name": "Index (Homerider)", "state_topic": hm,
+                     "value_template": "{{ value_json.index_l }}", "unit_of_measurement": "L",
+                     "device_class": "water", "state_class": "total_increasing", "entity_category": "diagnostic",
+                     "enabled_by_default": False, "icon": "mdi:water-check"})
+        self._entity("sensor", "hr_temperature", {"name": "Temperature (Homerider)", "state_topic": hm,
+                     "value_template": "{{ value_json.temperature_c }}", "unit_of_measurement": "°C",
+                     "device_class": "temperature", "entity_category": "diagnostic", "enabled_by_default": False,
+                     "icon": "mdi:thermometer-water"})
 
     def close(self):
         if self.client:
@@ -311,6 +325,23 @@ def detector(c, q_blocks, q_bursts):
 
 
 # --- decoding and transmissions ---------------------------------------------------------------
+def lift_index(low16, prev_abs, anchor):
+    """Lift the 16-bit index decoded from a Homerider frame to an absolute litre count.
+
+    The Homerider daily record only carries the low 16 bits of the index (it wraps every 65536 L).
+    We recover the absolute value by tracking roll-overs from a reference: `prev_abs`, the last
+    absolute index we published, if any; otherwise `anchor`, a known reading (the LoRa index on
+    family A, or the INDEX_ANCHOR option on family B). Returns None if neither is available yet.
+    """
+    ref = prev_abs if prev_abs is not None else anchor
+    if ref is None:
+        return None
+    value = (ref & ~0xFFFF) | low16
+    if value + 0x8000 < ref:                 # low 16 bits wrapped past 65535 since the reference
+        value += 0x10000
+    return value
+
+
 class Decoder:
     def __init__(self, c, output, pool=None):
         self.c, self.out, self.pool = c, output, pool
@@ -496,7 +527,51 @@ class Decoder:
                                        "repeater": r["h"]["repeater"] if r else None, "time": when})
         self.state.update(last=max(self.state.get("last") or 0, e["t0"]), published=state)
         self._save()
+        daily = homerider.decode_daily(best["h"]["payload"]) if not best["bad"] else None
+        if daily:
+            self._homerider_reading(daily, e["t0"], ref, has_lora)
         self.check(force=True)
+
+    def _homerider_reading(self, daily, t0, ref, has_lora):
+        """Publish the figures decoded from the Homerider frame itself (proprietary bit-plane layout).
+
+        On a family-B meter (no clear LoRa frame) this is the only source of the reading, and it also
+        drives the Index and Consumption sensors. The Homerider index is only 16 bits wide, so it is
+        lifted to an absolute litre count by tracking roll-overs from an anchor: the LoRa reading on
+        family A (which also live-validates the decoder), or the INDEX_ANCHOR option on family B.
+        """
+        when = dt.datetime.fromtimestamp(t0).astimezone()
+        midnight = when.replace(hour=0, minute=0, second=0, microsecond=0)
+        if has_lora and self.state.get("reading"):
+            true_l = self.state["reading"]["index_l"]
+            index_l = lift_index(daily["index16"], None, true_l)
+            if index_l is not None and index_l != true_l:
+                log.warning("Homerider-decoded index %s L does not match the LoRa index %s L "
+                            "(bit-plane layout may differ on this meter)", index_l, true_l)
+        else:
+            prev = (self.state.get("hr") or {}).get("index_l")
+            index_l = lift_index(daily["index16"], prev, self.c.get("index_anchor"))
+        night = midnight + dt.timedelta(seconds=min(daily["night_time_s"], 86399))
+        hr = {"index16": daily["index16"], "index_l": index_l,
+              "index_time": midnight.isoformat(timespec="seconds"),
+              "yesterday_l": daily["yesterday_l"],
+              "temperature_c": round(daily["temperature_dc"] / 10, 1),
+              "night_flow": daily["night_flow"], "night_time": night.isoformat(timespec="seconds"),
+              "received": when.isoformat(timespec="seconds")}
+        self.out.pub(f"{self.out.base}/homerider", hr)
+        self.state["hr"] = hr                        # kept separate from the LoRa "reading" state
+        self._save()
+        if not has_lora:                             # family B: the Homerider frame IS the reading
+            if index_l is None:
+                log.info("Homerider index decoded (%s, low 16 bits) but no anchor yet: set "
+                         "INDEX_ANCHOR to your current reading in litres for the absolute index",
+                         daily["index16"])
+                return
+            self.out.pub(f"{self.out.base}/reading", {
+                "index_l": index_l, "index_time": hr["index_time"], "yesterday_l": daily["yesterday_l"],
+                "received": hr["received"], "counter": ref["h"]["counter"], "level": ref["level"],
+                "guess_flow": daily["night_flow"], "guess_temperature_c": hr["temperature_c"],
+                "guess_night_time": hr["night_time"]})
 
     def check(self, force=False):
         """Closes the current transmission after 20 s and updates the "module silent" alert."""
@@ -518,6 +593,8 @@ class Decoder:
             self.out.pub(f"{self.out.base}/state", self.state["published"])
         if self.state.get("reading"):
             self.out.pub(f"{self.out.base}/reading", self.state["reading"])
+        if self.state.get("hr"):
+            self.out.pub(f"{self.out.base}/homerider", self.state["hr"])
 
 
 def new_pool(workers):

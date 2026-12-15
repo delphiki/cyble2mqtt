@@ -231,8 +231,8 @@ def frame_type(s):
 def family(s):
     """Meter family from the daily-block markers, or None if unrecognised.
 
-    'A' modules broadcast the reading in clear in a LoRa frame; 'B' modules do not and keep it
-    encrypted inside the Homerider frame. Told apart by the low nibble of byte 23 and byte 24.
+    'A' modules broadcast the reading in clear in a LoRa frame; 'B' modules do not. Told apart by
+    the low nibble of byte 23 and byte 24.
     """
     if len(s) < 25:
         return None
@@ -242,3 +242,52 @@ def family(s):
     if nibble == 6 and b24 in (0x03, 0x07, 0x83, 0x87):
         return "B"
     return None
+
+
+# --- Proprietary daily-record decoding --------------------------------------------------------
+# The Homerider daily record is NOT standard wM-Bus and NOT encrypted (wmbusmeters reports the TPL
+# header as `not-encrypted`): it is a proprietary *bit-plane interleaving*. Each measurement is
+# stored one bit per byte, at a FIXED bit position, spread across two 8-byte runs of odd offsets;
+# several fields share the same bytes on different bit planes. This was reverse-engineered on the
+# author's family-A meter and verified over 14 days against the clear LoRa reading — index,
+# consumption, temperature and the night figures all reconstruct exactly (14/14). The container is
+# believed to be fleet-wide (same format across meters, only the values differ); confirm on others.
+#
+#   run 1: bit k -> byte 153-2k (k=0..7)        run 2: bit k -> byte 169-2k (k=0..7, i.e. 169..155)
+#     bit 0 of each byte : night-measurement time, seconds after midnight   (run1=low8, run2=+6)
+#     bit 1 of each byte : night flow                                        (run1=low8, run2=+3)
+#     bit 3 (run 2)      : yesterday's consumption, litres  (+ bits 8/9 at byte 144/142, bit 2)
+#     bit 5 of each byte : water index at midnight, litres  (run1=low8, run2=high8 -> low 16 bits)
+#   temperature (0.1 degC): bit 5 of bytes 185..175, low 6 bits | 0x40
+
+def _run1(s, plane):
+    return sum(((s[153 - 2 * k] >> plane) & 1) << k for k in range(8))
+
+
+def _run2(s, plane, nbits):
+    return sum(((s[169 - 2 * k] >> plane) & 1) << k for k in range(nbits))
+
+
+def decode_daily(s):
+    """Decode the proprietary daily record from a Homerider payload (234 bytes, from payload()).
+
+    Returns a dict, or None if the frame is too short. Keys:
+      index16        : LOW 16 BITS of the midnight water index, in litres. It wraps every 65536 L
+                       (~4 months at typical use); anchor it with a known reading — or, on a
+                       family-A meter, with the LoRa frame — to recover the absolute index.
+      yesterday_l    : consumption of the previous day, in litres.
+      temperature_dc : temperature in 0.1 degC (valid ~6.4-12.8 degC; higher bits not yet located).
+      night_flow, night_time_s : the nightly-measurement figures (flow, and seconds after midnight).
+
+    Reverse-engineered and verified on the author's family-A meter; EXPERIMENTAL on other meters.
+    This is a bit-plane encoding, not a cipher: no key is involved.
+    """
+    if len(s) < 186:
+        return None
+    return {
+        "index16": _run1(s, 5) | (_run2(s, 5, 8) << 8),
+        "yesterday_l": _run2(s, 3, 8) | (((s[144] >> 2) & 1) << 8) | (((s[142] >> 2) & 1) << 9),
+        "temperature_dc": sum(((s[185 - 2 * k] >> 5) & 1) << k for k in range(6)) | 0x40,
+        "night_flow": _run1(s, 1) | (_run2(s, 1, 3) << 8),
+        "night_time_s": _run1(s, 0) | (_run2(s, 0, 6) << 8),
+    }

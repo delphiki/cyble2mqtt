@@ -60,6 +60,35 @@ class HomeriderFrame(unittest.TestCase):
         self.assertIsNone(homerider.read_header(synth.homerider_raw(bytes(p))))
 
 
+class HomeriderDaily(unittest.TestCase):
+    """The proprietary daily record (bit-plane layout) and the 16-bit index lift."""
+
+    def test_decode_round_trip(self):
+        p = synth.encode_daily(synth.homerider_payload(counter=7))
+        self.assertEqual(homerider.decode_daily(p), {
+            "index16": synth.DAILY["index16"], "yesterday_l": synth.DAILY["yesterday_l"],
+            "temperature_dc": synth.DAILY["temperature_dc"], "night_flow": synth.DAILY["night_flow"],
+            "night_time_s": synth.DAILY["night_time_s"]})
+
+    def test_decode_other_values(self):
+        p = synth.encode_daily(synth.homerider_payload(), index16=0x0001, yesterday_l=0,
+                               temperature_dc=0x4B, night_flow=0, night_time_s=1)
+        d = homerider.decode_daily(p)
+        self.assertEqual((d["index16"], d["yesterday_l"], d["night_time_s"]), (1, 0, 1))
+
+    def test_decode_needs_full_frame(self):
+        self.assertIsNone(homerider.decode_daily(b"\x00" * 150))
+
+    def test_lift_index(self):
+        import cyble2mqtt
+        lift = cyble2mqtt.lift_index
+        self.assertIsNone(lift(0x1234, None, None))              # no reference yet
+        self.assertEqual(lift(0x1234, None, 0x51234), 0x51234)   # anchored on a known reading
+        self.assertEqual(lift(0x0100, 0x5FF00, None), 0x60100)   # low bits wrapped past 65535
+        self.assertEqual(lift(0x0100, None, 0x5FF00), 0x60100)   # same, from the anchor directly
+        self.assertEqual(lift(0x3000, 0x12000, None), 0x13000)   # ordinary increment, no wrap
+
+
 class HomeriderRadio(unittest.TestCase):
     def test_direct_frame(self):
         raw = synth.homerider_raw(synth.homerider_payload())
