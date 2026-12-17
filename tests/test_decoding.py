@@ -89,6 +89,52 @@ class HomeriderDaily(unittest.TestCase):
         self.assertEqual(lift(0x3000, 0x12000, None), 0x13000)   # ordinary increment, no wrap
 
 
+class HomeriderCombine(unittest.TestCase):
+    """Block-combining across the direct frame and its relayed copy, and partial decoding.
+
+    The two copies of one transmission carry the same daily record; the header (blocks 0-2) aside,
+    each block is identical, so a block lost in one can be taken from the other.
+    """
+
+    @staticmethod
+    def _damage(payload, block):
+        """(payload, status) for a 15-block frame with one block's bytes flipped and marked 'x'."""
+        a = 0 if block == 0 else 10 + 16 * (block - 1)
+        b = 10 if block == 0 else 10 + 16 * block
+        p = bytearray(payload)
+        for i in range(a, b):
+            p[i] ^= 0xFF
+        s = list("v" * 15)
+        s[block] = "x"
+        return bytes(p), "".join(s)
+
+    def test_merge_takes_each_block_from_a_good_copy(self):
+        good = synth.encode_daily(synth.homerider_payload(counter=7))
+        direct = self._damage(good, 9)     # the direct frame lost block 9 (part of the index)
+        relay = self._damage(good, 11)     # the relayed copy lost block 11 (the temperature)
+        merged_p, merged_s = homerider.merge([direct, relay])
+        self.assertEqual(merged_s, "v" * 15)
+        self.assertEqual(merged_p, good)
+
+    def test_combining_recovers_the_reading(self):
+        good = synth.encode_daily(synth.homerider_payload(counter=7))
+        info = homerider.decode_from_copies([self._damage(good, 9), self._damage(good, 11)])
+        self.assertEqual(info["daily"], homerider.decode_daily(good))
+        self.assertEqual(info["frame_type"], "daily")
+
+    def test_decodes_despite_an_unrelated_damaged_block(self):
+        # a single copy, damaged on block 5 (outside the daily record): the reading still decodes
+        good = synth.encode_daily(synth.homerider_payload(counter=7))
+        info = homerider.decode_from_copies([self._damage(good, 5)])
+        self.assertEqual(info["daily"], homerider.decode_daily(good))
+        self.assertEqual(info["frame_type"], "damaged")
+
+    def test_no_decode_when_a_daily_block_is_lost_in_every_copy(self):
+        good = synth.encode_daily(synth.homerider_payload(counter=7))
+        info = homerider.decode_from_copies([self._damage(good, 9), self._damage(good, 9)])
+        self.assertIsNone(info["daily"])
+
+
 class HomeriderRadio(unittest.TestCase):
     def test_direct_frame(self):
         raw = synth.homerider_raw(synth.homerider_payload())
