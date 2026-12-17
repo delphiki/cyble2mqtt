@@ -188,23 +188,28 @@ def decode(iq_u8, centre_hz, rate):
 
 
 def read_reading(p):
-    """Meter reading fields of a Homerider LoRa payload, or None if it is not that frame type."""
+    """Meter reading fields of a Homerider LoRa payload, or None if it is not that frame type.
+
+    Every field below is confirmed: it matches the value decoded independently from the Homerider
+    frame (bit-plane) on every reading captured by both frames (17/17 over a ~3-week window).
+    consumption_2d_l was formerly guessed to be a night flow; it is in fact the two-day consumption
+    (= index[J]-index[J-2]), verified to the litre over that window (19/19). The
+    temperature comes as a three-day history (today at byte 38, then the two previous days).
+    night_time_s is a genuine seconds-after-midnight value (~02:xx); only *what* it times is unsure.
+    """
     if len(p) != 65 or p[1:3] != b"\x53\x22" or p[0] != 0x0E:
         return None
     if p[20:22] != b"\x04\x20":                    # another, rarer frame type lacks these fields
         return None
-    r = {
+    return {
         "meter": p[3:9].hex(),
         "counter": p[14] >> 4,
         "index_l": struct.unpack("<I", p[22:26])[0],
         "hour": p[26],
         "yesterday_l": int.from_bytes(p[27:30], "little"),
+        "consumption_2d_l": int.from_bytes(p[30:32], "little"),   # yesterday + the day before
+        "night_time_s": int.from_bytes(p[32:34], "little"),       # daily event time, s after midnight
+        "temperature_dc": p[38],                                  # temperature today (0.1 degC)
+        "temperature_prev_dc": p[39],                             # J-1
+        "temperature_prev2_dc": p[40],                            # J-2
     }
-    # Hypotheses (not confirmed against a reference), kept separate so the solid fields stay clean.
-    # Bytes 30-33 are two LE16 values; byte 38 is the newest of a sliding 3-day history (~10-11 range).
-    r["guess"] = {
-        "night_flow": int.from_bytes(p[30:32], "little"),       # a daily night-time flow figure?
-        "night_time_s": int.from_bytes(p[32:34], "little"),     # time of that measurement, s after midnight (~02:40)?
-        "temperature_dc": p[38],                                # temperature in 0.1 °C (freeze watch)?
-    }
-    return r

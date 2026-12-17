@@ -17,6 +17,11 @@ METER = bytes.fromhex("123456789abc")          # fictional module address
 REPEATER = bytes.fromhex("18ca01020304")       # fictional repeater address
 INDEX_L = 123456                               # fictional reading at midnight
 YESTERDAY_L = 321                              # fictional consumption of the previous day
+CONSUMPTION_2D = 0x1A5                          # fictional 2-day consumption (yesterday + the day before)
+NIGHT_TIME_S = 9600                            # fictional daily event time, seconds after midnight
+TEMP_DC = 103                                  # fictional temperatures (0.1 degC): today / J-1 / J-2
+TEMP_PREV_DC = 108
+TEMP_PREV2_DC = 100
 
 
 # --- Homerider (wM-Bus mode R2) ------------------------------------------------------------------
@@ -40,11 +45,11 @@ def homerider_payload(counter=5, relayed=False, sender=None):
 
 # fictional daily figures, encoded through the proprietary bit-plane layout (see homerider.decode_daily)
 DAILY = {"index16": 0xBEEF, "yesterday_l": 777, "temperature_dc": 0x67,   # 10.3 °C
-         "night_flow": 0x5A3, "night_time_s": 0x1D2C}
+         "consumption_2d_l": 0x5A3, "night_time_s": 0x1D2C}
 
 
 def encode_daily(payload, index16=DAILY["index16"], yesterday_l=DAILY["yesterday_l"],
-                 temperature_dc=DAILY["temperature_dc"], night_flow=DAILY["night_flow"],
+                 temperature_dc=DAILY["temperature_dc"], consumption_2d_l=DAILY["consumption_2d_l"],
                  night_time_s=DAILY["night_time_s"]):
     """Inverse of homerider.decode_daily: write the fictional figures bit by bit into a payload.
 
@@ -65,10 +70,10 @@ def encode_daily(payload, index16=DAILY["index16"], yesterday_l=DAILY["yesterday
     put(142, 2, yesterday_l >> 9)
     for k in range(6):                                   # temperature: 6 bits (bit 6 / 0x40 is implicit)
         put(185 - 2 * k, 5, temperature_dc >> k)
-    for k in range(8):                                   # night flow: 8 bits + 3 high bits
-        put(153 - 2 * k, 1, night_flow >> k)
+    for k in range(8):                                   # 2-day consumption: 8 bits + 3 high bits (bit plane 1)
+        put(153 - 2 * k, 1, consumption_2d_l >> k)
     for k in range(3):
-        put(169 - 2 * k, 1, night_flow >> (8 + k))
+        put(169 - 2 * k, 1, consumption_2d_l >> (8 + k))
     for k in range(8):                                   # night time: 8 bits + 6 high bits
         put(153 - 2 * k, 0, night_time_s >> k)
     for k in range(6):
@@ -118,7 +123,9 @@ def lora_payload(index_l=INDEX_L, yesterday_l=YESTERDAY_L, hour=8, counter=5, me
     p[22:26] = index_l.to_bytes(4, "little")
     p[26] = hour
     p[27:30] = yesterday_l.to_bytes(3, "little")
-    p[37:40] = b"\x6c\x67\x6f"
+    p[30:32] = CONSUMPTION_2D.to_bytes(2, "little")
+    p[32:34] = NIGHT_TIME_S.to_bytes(2, "little")
+    p[38], p[39], p[40] = TEMP_DC, TEMP_PREV_DC, TEMP_PREV2_DC    # temperature today / J-1 / J-2
     return bytes(p)
 
 

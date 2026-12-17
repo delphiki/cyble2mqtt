@@ -157,13 +157,18 @@ A **"Water meter"** device with:
 | **Frame type** | `daily`, `other` or `damaged`; attributes: raw frames in hex and per-block CRC status |
 | **Module silent** | a *problem* alert when nothing is received for `SILENCE_MAX_H` hours |
 | **Temperature** | water temperature in °C (diagnostic) |
-| **Night flow** | the nightly low-flow figure (diagnostic) |
-| **Night measurement time** | the time of that nightly measurement (diagnostic) |
+| **Consumption (last 2 days)** | litres used over the last two days (= index[J] − index[J−2]) (diagnostic) |
+| **Daily event time** | the time of a daily measurement, ~02:xx (diagnostic) |
+| **Temperature (yesterday)**, **Temperature (2 days ago)** | the two previous days' temperature (diagnostic, off by default) |
 
-Temperature, night flow and night time used to be labelled *hypotheses*: cross-decoding the Homerider frame
-**confirmed** them (14/14), so they are now plain diagnostic sensors. One more diagnostic, **Index
-(Homerider)**, is decoded straight from the Homerider frame and disabled by default — on a family-A meter it
-is a live cross-check of **Index** against LoRa; on a family-B meter **Index** itself comes from it.
+These fields were once *hypotheses*: cross-decoding the Homerider frame **confirmed** them (17/17 readings
+captured by both frames, over a ~3-week window). What used to be labelled *Night flow* turned out to be the
+**two-day consumption** (yesterday plus the day before, verified to the litre, 19/19), so it is now labelled
+accordingly; the LoRa frame also carries a **three-day
+temperature history**. (The entity ids keep the historical `guess_` prefix so Home Assistant history is
+preserved across the rename.) One more diagnostic, **Index (Homerider)**, is decoded straight from the
+Homerider frame and disabled by default — on a family-A meter it is a live cross-check of **Index** against
+LoRa; on a family-B meter **Index** itself comes from it.
 
 ---
 
@@ -221,7 +226,7 @@ There are two families of modules:
   Consumption. The **Meter mode** sensor shows `LoRa (clear)`.
 - **Family B** — never sends the LoRa frame. The reading is still *in* the Homerider frame, bit-plane
   interleaved, and cyble2mqtt now decodes it (see [Encrypted meters (family B)](#encrypted-meters-family-b)):
-  you get Consumption, Temperature and the night figures out of the box, and the **absolute Index** too once
+  you get Consumption, Temperature and the other figures out of the box, and the **absolute Index** too once
   you set `INDEX_ANCHOR` to your current reading (the Homerider frame only carries its low 16 bits). This
   decoding is **experimental** — verified on the author's family-A meter and believed fleet-wide, but not yet
   confirmed on a real family-B meter. The **Meter mode** sensor shows `Homerider (decoded)`.
@@ -350,18 +355,18 @@ each reproducible from `frames.jsonl`:
   encrypted telegram uses `0x7A`/`0x8A`; `0x53` is Birdz's own transport. (NB: the on-air frame is wM-Bus
   format A, with CRC bytes interleaved — strip them, or wmbusmeters reads a CRC byte as the CI field.)
 - **It carries the reading — bit-plane interleaved.** The index, yesterday's consumption, temperature and the
-  night figures are all in there, but stored one *bit* per byte at a fixed bit position, spread across two
+  daily figures are all in there, but stored one *bit* per byte at a fixed bit position, spread across two
   8-byte runs — not as contiguous integers, which is why every byte/word search had failed. A bit-by-bit
   (GF(2)) correlation of each index bit against each frame bit found the layout at once, and it reconstructs
-  **all five fields exactly, 14/14 days**, against the independent LoRa reading. `homerider.decode_daily()`
+  **all five fields exactly** (17/17 jointly-captured readings), against the independent LoRa reading. `homerider.decode_daily()`
   implements it:
 
   | Bit plane | Field | Bytes (of the 234-byte payload) |
   |---|---|---|
   | bit 5 | **water index** (low 16 bits, litres) | 153,151,…,139 (bits 0–7) then 169,167,…,155 (bits 8–15) |
   | bit 3 | **yesterday's consumption** | 169,167,…,155 (+ bits 8/9 at byte 144/142, bit 2) |
-  | bit 1 | night flow | 153…139 then 169…155 |
-  | bit 0 | night-measurement time | 153…139 then 169…155 |
+  | bit 1 | **2-day consumption** (= index[J] − index[J−2]) | 153…139 then 169…155 |
+  | bit 0 | daily-event time (s after midnight) | 153…139 then 169…155 |
   | bit 5 | temperature (0.1 °C) | 185,183,…,175 |
 
 So the Homerider payload is **not a cipher at all** — it is a proprietary bit encoding, and it is now broken.
@@ -370,8 +375,9 @@ So the Homerider payload is **not a cipher at all** — it is a proprietary bit 
 
 This is the real payoff, and cyble2mqtt now **does it live**: `homerider.decode_daily()` is wired into the
 decode loop. On a family-B meter the Homerider frame drives the **Index**, **Consumption yesterday**,
-**Temperature** and night sensors — the same entities a family-A meter gets from LoRa — and every decoded
-frame is also published on `cyble2mqtt/<address>/homerider`. On family A the decode runs too, as a live
+**Temperature** and the other diagnostic sensors — the same entities a family-A meter gets from LoRa — and
+every decoded frame is also published on `cyble2mqtt/<address>/homerider` (which additionally exposes
+`consumption_2d_l` and `day_before_l`, the day-before-yesterday's consumption recovered from the 2-day total). On family A the decode runs too, as a live
 cross-check against the LoRa reading (it logs if they ever diverge). Three honest caveats:
 
 - **Verified on the author's family-A meter only.** The layout is believed common across the fleet but needs

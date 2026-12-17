@@ -304,13 +304,14 @@ def merge(copies):
 # header as `not-encrypted`): it is a proprietary *bit-plane interleaving*. Each measurement is
 # stored one bit per byte, at a FIXED bit position, spread across two 8-byte runs of odd offsets;
 # several fields share the same bytes on different bit planes. This was reverse-engineered on the
-# author's family-A meter and verified over 14 days against the clear LoRa reading — index,
-# consumption, temperature and the night figures all reconstruct exactly (14/14). The container is
+# author's family-A meter and verified against the clear LoRa reading — index, consumption,
+# temperature and the night figures all reconstruct exactly on every jointly-captured reading
+# (17/17 over a ~3-week window). The container is
 # believed to be fleet-wide (same format across meters, only the values differ); confirm on others.
 #
 #   run 1: bit k -> byte 153-2k (k=0..7)        run 2: bit k -> byte 169-2k (k=0..7, i.e. 169..155)
-#     bit 0 of each byte : night-measurement time, seconds after midnight   (run1=low8, run2=+6)
-#     bit 1 of each byte : night flow                                        (run1=low8, run2=+3)
+#     bit 0 of each byte : daily-event time, seconds after midnight          (run1=low8, run2=+6)
+#     bit 1 of each byte : 2-day consumption (= index[J]-index[J-2]), litres (run1=low8, run2=+3)
 #     bit 3 (run 2)      : yesterday's consumption, litres  (+ bits 8/9 at byte 144/142, bit 2)
 #     bit 5 of each byte : water index at midnight, litres  (run1=low8, run2=high8 -> low 16 bits)
 #   temperature (0.1 degC): bit 5 of bytes 185..175, low 6 bits | 0x40
@@ -332,7 +333,10 @@ def decode_daily(s):
                        family-A meter, with the LoRa frame — to recover the absolute index.
       yesterday_l    : consumption of the previous day, in litres.
       temperature_dc : temperature in 0.1 degC (valid ~6.4-12.8 degC; higher bits not yet located).
-      night_flow, night_time_s : the nightly-measurement figures (flow, and seconds after midnight).
+      consumption_2d_l : consumption over the last two days (= index[J]-index[J-2], = yesterday +
+                       the day before), in litres. Matches the LoRa frame's own value on every
+                       jointly-captured reading (17/17).
+      night_time_s   : a daily-event time, in seconds after midnight (~02:xx; exact meaning unconfirmed).
 
     Reverse-engineered and verified on the author's family-A meter; EXPERIMENTAL on other meters.
     This is a bit-plane encoding, not a cipher: no key is involved.
@@ -343,7 +347,7 @@ def decode_daily(s):
         "index16": _run1(s, 5) | (_run2(s, 5, 8) << 8),
         "yesterday_l": _run2(s, 3, 8) | (((s[144] >> 2) & 1) << 8) | (((s[142] >> 2) & 1) << 9),
         "temperature_dc": sum(((s[185 - 2 * k] >> 5) & 1) << k for k in range(6)) | 0x40,
-        "night_flow": _run1(s, 1) | (_run2(s, 1, 3) << 8),
+        "consumption_2d_l": _run1(s, 1) | (_run2(s, 1, 3) << 8),
         "night_time_s": _run1(s, 0) | (_run2(s, 0, 6) << 8),
     }
 

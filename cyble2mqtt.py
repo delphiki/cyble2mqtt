@@ -169,17 +169,25 @@ class Output:
         self._entity("sensor", "index_time", {"name": "Index date", "state_topic": rd,
                      "value_template": "{{ value_json.index_time }}", "device_class": "timestamp",
                      "entity_category": "diagnostic"})
-        # Confirmed by cross-decoding the Homerider frame (14/14): the water temperature and the nightly
-        # low-flow measurement. Kept as diagnostics; the object ids keep the historical "guess_" prefix.
+        # Confirmed by cross-decoding the Homerider frame (17/17 jointly-captured readings). "Night flow" was a wrong guess: the
+        # field is the two-day consumption (index[J]-index[J-2]). The object ids keep the historical
+        # "guess_" prefix so the Home Assistant entities and their history survive the rename.
         self._entity("sensor", "guess_temperature", {"name": "Temperature", "state_topic": rd,
-                     "value_template": "{{ value_json.guess_temperature_c }}", "unit_of_measurement": "°C",
+                     "value_template": "{{ value_json.temperature_c }}", "unit_of_measurement": "°C",
                      "device_class": "temperature", "entity_category": "diagnostic", "icon": "mdi:thermometer-water"})
-        self._entity("sensor", "guess_flow", {"name": "Night flow", "state_topic": rd,
-                     "value_template": "{{ value_json.guess_flow }}", "entity_category": "diagnostic",
-                     "icon": "mdi:water-percent"})
-        self._entity("sensor", "guess_night_time", {"name": "Night measurement time", "state_topic": rd,
-                     "value_template": "{{ value_json.guess_night_time }}", "device_class": "timestamp",
+        self._entity("sensor", "guess_flow", {"name": "Consumption (last 2 days)", "state_topic": rd,
+                     "value_template": "{{ value_json.consumption_2d_l }}", "unit_of_measurement": "L",
+                     "device_class": "water", "entity_category": "diagnostic", "icon": "mdi:water"})
+        self._entity("sensor", "guess_night_time", {"name": "Daily event time", "state_topic": rd,
+                     "value_template": "{{ value_json.night_time }}", "device_class": "timestamp",
                      "entity_category": "diagnostic"})
+        # Temperature of the previous two days (LoRa carries a three-day history); off by default.
+        for obj, nm, key in (("temperature_prev", "Temperature (yesterday)", "temperature_prev_c"),
+                             ("temperature_prev2", "Temperature (2 days ago)", "temperature_prev2_c")):
+            self._entity("sensor", obj, {"name": nm, "state_topic": rd,
+                         "value_template": "{{ value_json." + key + " }}", "unit_of_measurement": "°C",
+                         "device_class": "temperature", "entity_category": "diagnostic",
+                         "enabled_by_default": False, "icon": "mdi:thermometer-water"})
         # Decoded straight from the Homerider frame (bit-plane layout, see homerider.decode_daily):
         # the reading source on a family-B meter, and a live cross-check of the index against LoRa on family A.
         hm = f"{self.base}/homerider"
@@ -406,14 +414,17 @@ class Decoder:
             return True                              # another meter: ignored
         when = dt.datetime.fromtimestamp(s["t0"]).astimezone()
         midnight = when.replace(hour=0, minute=0, second=0, microsecond=0)
-        g = rd["guess"]
-        midnight_time = midnight + dt.timedelta(seconds=min(g["night_time_s"], 86399))
+        event_time = midnight + dt.timedelta(seconds=min(rd["night_time_s"], 86399))
         reading = {"index_l": rd["index_l"], "index_time": midnight.isoformat(timespec="seconds"),
                    "yesterday_l": rd["yesterday_l"], "received": when.isoformat(timespec="seconds"),
                    "counter": rd["counter"], "level": s["level"], "channel_mhz": round(channel / 1e6, 1),
-                   # unconfirmed hypotheses (see lora.read_reading); exposed as diagnostics to verify over time
-                   "guess_flow": g["night_flow"], "guess_temperature_c": round(g["temperature_dc"] / 10, 1),
-                   "guess_night_time": midnight_time.isoformat(timespec="seconds")}
+                   # confirmed by cross-decoding the Homerider frame (17/17 jointly-captured readings): 2-day consumption,
+                   # three days of temperature, and the daily-event time.
+                   "consumption_2d_l": rd["consumption_2d_l"],
+                   "temperature_c": round(rd["temperature_dc"] / 10, 1),
+                   "temperature_prev_c": round(rd["temperature_prev_dc"] / 10, 1),
+                   "temperature_prev2_c": round(rd["temperature_prev2_dc"] / 10, 1),
+                   "night_time": event_time.isoformat(timespec="seconds")}
         log.info("LoRa reading from the meter: %s L at %s, %s L the day before",
                  rd["index_l"], reading["index_time"], rd["yesterday_l"])
         with open(os.path.join(self.c["data"], "frames.jsonl"), "a") as f:
@@ -548,11 +559,14 @@ class Decoder:
             prev = (self.state.get("hr") or {}).get("index_l")
             index_l = lift_index(daily["index16"], prev, self.c.get("index_anchor"))
         night = midnight + dt.timedelta(seconds=min(daily["night_time_s"], 86399))
+        # consumption of the day before yesterday, recovered from the 2-day total (family B has no LoRa history)
+        day_before_l = daily["consumption_2d_l"] - daily["yesterday_l"]
         hr = {"index16": daily["index16"], "index_l": index_l,
               "index_time": midnight.isoformat(timespec="seconds"),
-              "yesterday_l": daily["yesterday_l"],
+              "yesterday_l": daily["yesterday_l"], "day_before_l": day_before_l,
+              "consumption_2d_l": daily["consumption_2d_l"],
               "temperature_c": round(daily["temperature_dc"] / 10, 1),
-              "night_flow": daily["night_flow"], "night_time": night.isoformat(timespec="seconds"),
+              "night_time": night.isoformat(timespec="seconds"),
               "received": when.isoformat(timespec="seconds")}
         self.out.pub(f"{self.out.base}/homerider", hr)
         self.state["hr"] = hr                        # kept separate from the LoRa "reading" state
@@ -566,8 +580,8 @@ class Decoder:
             self.out.pub(f"{self.out.base}/reading", {
                 "index_l": index_l, "index_time": hr["index_time"], "yesterday_l": daily["yesterday_l"],
                 "received": hr["received"], "counter": ref["h"]["counter"], "level": ref["level"],
-                "guess_flow": daily["night_flow"], "guess_temperature_c": hr["temperature_c"],
-                "guess_night_time": hr["night_time"]})
+                "consumption_2d_l": daily["consumption_2d_l"], "temperature_c": hr["temperature_c"],
+                "night_time": hr["night_time"]})
 
     def check(self, force=False):
         """Closes the current transmission after 20 s and updates the "module silent" alert."""
