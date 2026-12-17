@@ -67,12 +67,13 @@ class HomeriderDaily(unittest.TestCase):
         p = synth.encode_daily(synth.homerider_payload(counter=7))
         self.assertEqual(homerider.decode_daily(p), {
             "index16": synth.DAILY["index16"], "yesterday_l": synth.DAILY["yesterday_l"],
-            "temperature_dc": synth.DAILY["temperature_dc"], "night_flow": synth.DAILY["night_flow"],
+            "temperature_dc": synth.DAILY["temperature_dc"],
+            "consumption_2d_l": synth.DAILY["consumption_2d_l"],
             "night_time_s": synth.DAILY["night_time_s"]})
 
     def test_decode_other_values(self):
         p = synth.encode_daily(synth.homerider_payload(), index16=0x0001, yesterday_l=0,
-                               temperature_dc=0x4B, night_flow=0, night_time_s=1)
+                               temperature_dc=0x4B, consumption_2d_l=0, night_time_s=1)
         d = homerider.decode_daily(p)
         self.assertEqual((d["index16"], d["yesterday_l"], d["night_time_s"]), (1, 0, 1))
 
@@ -168,7 +169,15 @@ class LoRaFrame(unittest.TestCase):
         rd = lora.read_reading(synth.lora_payload(hour=20))
         self.assertEqual(rd, {"meter": synth.METER.hex(), "counter": 5, "index_l": synth.INDEX_L,
                               "hour": 20, "yesterday_l": synth.YESTERDAY_L,
-                              "guess": {"night_flow": 0, "night_time_s": 0, "temperature_dc": 0x67}})
+                              "consumption_2d_l": synth.CONSUMPTION_2D, "night_time_s": synth.NIGHT_TIME_S,
+                              "temperature_dc": synth.TEMP_DC, "temperature_prev_dc": synth.TEMP_PREV_DC,
+                              "temperature_prev2_dc": synth.TEMP_PREV2_DC})
+
+    def test_temperature_history(self):
+        # the LoRa frame carries three days of temperature: today (38), yesterday (39), two days ago (40)
+        rd = lora.read_reading(synth.lora_payload())
+        self.assertEqual((rd["temperature_dc"], rd["temperature_prev_dc"], rd["temperature_prev2_dc"]),
+                         (synth.TEMP_DC, synth.TEMP_PREV_DC, synth.TEMP_PREV2_DC))
 
     def test_other_frame_type_has_no_reading(self):
         p = bytearray(synth.lora_payload())
@@ -226,17 +235,21 @@ class EndToEnd(unittest.TestCase):
                 if " MQTT cyble2mqtt/" in line and not line.rstrip().endswith("…"):
                     topic, payload = line.split(" MQTT ", 1)[1].split(" ", 1)
                     msgs.setdefault(topic.rsplit("/", 1)[1], []).append(payload)
-            readings = [json.loads(m) for m in msgs.get("reading", [])]
-            self.assertEqual(len(readings), 1, log)
-            self.assertEqual(readings[0]["index_l"], synth.INDEX_L)
-            self.assertEqual(readings[0]["yesterday_l"], synth.YESTERDAY_L)
-            self.assertEqual(readings[0]["index_time"], "2026-01-15T00:00:00+01:00")
+            # family A: exactly one reading, published from LoRa and not a second one from Homerider
+            # (counted on the log line, which may be truncated; fields read from the durable state)
+            reading_lines = [ln for ln in log.splitlines() if " MQTT cyble2mqtt/123456789abc/reading " in ln]
+            self.assertEqual(len(reading_lines), 1, log)
             state = json.loads(msgs["state"][-1])
             self.assertEqual(state["radio_path"], "direct + relay")
             self.assertEqual(state["frame_type"], "daily")
             self.assertEqual(state["transmission_counter"], 5)
             with open(os.path.join(d, "data", "state.json")) as fh:
-                self.assertEqual(json.load(fh)["reading"]["index_l"], synth.INDEX_L)
+                reading = json.load(fh)["reading"]
+            self.assertEqual(reading["index_l"], synth.INDEX_L)
+            self.assertEqual(reading["yesterday_l"], synth.YESTERDAY_L)
+            self.assertEqual(reading["index_time"], "2026-01-15T00:00:00+01:00")
+            self.assertEqual(reading["consumption_2d_l"], synth.CONSUMPTION_2D)
+            self.assertEqual(reading["temperature_prev_c"], synth.TEMP_PREV_DC / 10)
 
 
 if __name__ == "__main__":
