@@ -499,13 +499,14 @@ class Decoder:
         d, r = e["direct"], e["relay"]
         ref = d or r
         path = " + ".join(k for k in ("direct", "relay") if e[k])
-        # content: the copy with the fewest wrong blocks (the relayed copy is identical beyond the header)
-        best = min((x for x in (d, r) if x), key=lambda x: x["bad"])
-        ftype = homerider.frame_type(best["h"]["payload"]) if not best["bad"] else "damaged"
+        # Combine the direct frame and its relayed copy block by block: a block one copy lost to a
+        # bit error is taken from the other, so a weak transmission can still yield a full reading.
+        info = homerider.decode_from_copies((x["h"]["payload"], x["blocks"]) for x in (d, r) if x)
+        ftype = info["frame_type"]
         # Family A broadcasts the reading over LoRa, B does not (its reading is decoded from the
         # Homerider frame instead). A seen LoRa reading proves A even if this frame's markers are unclear.
         has_lora = bool(self.state.get("reading"))
-        fam = homerider.family(best["h"]["payload"]) if not best["bad"] else None
+        fam = info["family"]
         if fam is None and has_lora:
             fam = "A"
         mode = {"A": "LoRa (clear)", "B": "Homerider (decoded)"}.get(fam, "unknown")
@@ -523,9 +524,8 @@ class Decoder:
                                        "repeater": r["h"]["repeater"] if r else None, "time": when})
         self.state.update(last=max(self.state.get("last") or 0, e["t0"]), published=state)
         self._save()
-        daily = homerider.decode_daily(best["h"]["payload"]) if not best["bad"] else None
-        if daily:
-            self._homerider_reading(daily, e["t0"], ref, has_lora)
+        if info["daily"]:
+            self._homerider_reading(info["daily"], e["t0"], ref, has_lora)
         self.check(force=True)
 
     def _homerider_reading(self, daily, t0, ref, has_lora):

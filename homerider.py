@@ -244,6 +244,61 @@ def family(s):
     return None
 
 
+# --- combining the copies of one transmission --------------------------------------------------
+# A meter's transmission reaches us up to twice: the direct frame and, ~4 s later, a verbatim copy
+# relayed by a repeater. They are block-for-block identical except for the header (blocks 0-2, which
+# carry the repeater's own address: bytes 4-9, 20-21, 36-37). So a block lost to a bit error in one
+# copy can be taken from the other, and a reading can be recovered that neither copy alone yields.
+# Weak signal costs whole blocks ('x' wrong CRC, '?' cut off), not just single bits the CRC repairs.
+
+SHARED_BLOCK = 3   # blocks 0-2 are the header and differ between a direct frame and its relay
+
+
+def _block_index(byte):
+    """Index of the block holding this payload byte (block 0 is 10 bytes, the rest 16)."""
+    return 0 if byte < 10 else 1 + (byte - 10) // 16
+
+
+def _block_bounds(bi):
+    """[start, end) of block bi in the payload (check bytes already stripped)."""
+    return (0, 10) if bi == 0 else (10 + 16 * (bi - 1), 10 + 16 * bi)
+
+
+def blocks_ok(status, first_byte, last_byte):
+    """True if every block spanning payload bytes first_byte..last_byte is valid or repaired.
+
+    Lets a field be trusted on its own blocks even when an unrelated block of the frame is wrong.
+    """
+    for bi in range(_block_index(first_byte), _block_index(last_byte) + 1):
+        if bi >= len(status) or status[bi] not in "vr":
+            return False
+    return True
+
+
+def merge(copies):
+    """Combine the copies of one transmission into a single (payload, status).
+
+    copies: an iterable of (payload, block_status) for the direct frame and/or its relayed copy.
+    Each block from SHARED_BLOCK on is taken from a copy where it is valid ('v') or repaired ('r');
+    the header blocks, which legitimately differ between the two copies, are kept from the longest
+    copy. Returns the merged (payload, status), or None if there is no copy.
+    """
+    copies = [(bytes(p), s) for p, s in copies if p is not None]
+    if not copies:
+        return None
+    base_p, base_s = max(copies, key=lambda c: len(c[1]))   # the copy with the most blocks
+    out, status = bytearray(base_p), list(base_s)
+    for bi in range(SHARED_BLOCK, len(status)):
+        if status[bi] in "vr":
+            continue
+        a, b = _block_bounds(bi)
+        for p, s in copies:
+            if bi < len(s) and s[bi] in "vr" and len(p) >= b:
+                out[a:b], status[bi] = p[a:b], s[bi]
+                break
+    return bytes(out), "".join(status)
+
+
 # --- Proprietary daily-record decoding --------------------------------------------------------
 # The Homerider daily record is NOT standard wM-Bus and NOT encrypted (wmbusmeters reports the TPL
 # header as `not-encrypted`): it is a proprietary *bit-plane interleaving*. Each measurement is
@@ -290,4 +345,33 @@ def decode_daily(s):
         "temperature_dc": sum(((s[185 - 2 * k] >> 5) & 1) << k for k in range(6)) | 0x40,
         "night_flow": _run1(s, 1) | (_run2(s, 1, 3) << 8),
         "night_time_s": _run1(s, 0) | (_run2(s, 0, 6) << 8),
+    }
+
+
+# bytes each piece of information needs, to decide field by field what survived the combining
+_FAMILY_BYTES = (23, 24)
+_DAILY_BYTES = (139, 185)   # the bit-plane runs and the temperature bytes
+
+
+def decode_from_copies(copies):
+    """Merge the copies of one transmission and decode whatever the block CRCs vouch for.
+
+    copies: an iterable of (payload, block_status) for the direct frame and/or its relayed copy.
+    Returns None if there is no copy, otherwise a dict:
+        payload, status : the block-combined frame (see merge)
+        frame_type      : from the merged frame, or 'damaged' while a block is still wrong
+        family          : 'A'/'B' if the family markers survived, else None
+        daily           : decode_daily() if the daily-record blocks survived, else None
+    The daily record decodes as soon as its own blocks are intact, even if an unrelated block is not.
+    """
+    merged = merge(copies)
+    if merged is None:
+        return None
+    p, s = merged
+    return {
+        "payload": p,
+        "status": s,
+        "frame_type": frame_type(p) if s.count("x") == 0 else "damaged",
+        "family": family(p) if blocks_ok(s, *_FAMILY_BYTES) else None,
+        "daily": decode_daily(p) if blocks_ok(s, *_DAILY_BYTES) else None,
     }
