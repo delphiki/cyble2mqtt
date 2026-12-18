@@ -94,9 +94,19 @@ jobs:
           new="${{ steps.v.outputs.version }}"
           sed -i "s/^VERSION = \".*\"/VERSION = \"$new\"/" cyble2mqtt.py
           sed -i "s/^version: .*/version: \"$new\"/" ha-app/config.yaml   # add-on pulls image:<version>
+          # Home Assistant shows ha-app/CHANGELOG.md in the app's update dialog: newest version first.
+          last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+          {
+            printf '## %s\n\n' "$new"
+            git log ${last:+$last..}HEAD --no-merges --pretty='- %s' \
+              | grep -v '^- chore: release' | sed -E 's/^- [a-z]+(\([^)]*\))?!?: /- /' || true
+            printf '\n'
+            cat ha-app/CHANGELOG.md 2>/dev/null || true
+          } > changelog.new
+          mv changelog.new ha-app/CHANGELOG.md
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add cyble2mqtt.py ha-app/config.yaml
+          git add cyble2mqtt.py ha-app/config.yaml ha-app/CHANGELOG.md
           git commit -m "chore: release v$new"
           git tag "v$new"
           git push origin "HEAD:${{ github.ref_name }}"
