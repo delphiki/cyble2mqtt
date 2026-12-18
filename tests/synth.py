@@ -24,10 +24,11 @@ TEMP_HISTORY_DC = (108, 100, 97)               # fictional older temperatures: 2
 
 
 # --- Homerider (wM-Bus mode R2) ------------------------------------------------------------------
-def application_record(counter=5, **reading):
-    """The 96 application bytes of a daily frame: a 4-byte lead-in, 40 zeros, then the very bytes
-    14..64 of the LoRa frame of the same transmission, then a trailer byte."""
-    return b"\x02\x6e\x01\x12" + bytes(40) + lora_payload(counter=counter, **reading)[14:65] + b"\x63"
+def application_record(counter=5, lora_frame=None, **reading):
+    """The 96 application bytes of a frame: a 4-byte lead-in, 40 zeros, then the very bytes 14..64
+    of the LoRa frame of the same transmission (a daily one unless given), then a trailer byte."""
+    frame = lora_frame or lora_payload(counter=counter, **reading)
+    return b"\x02\x6e\x01\x12" + bytes(40) + frame[14:65] + b"\x63"
 
 
 def interleave(app):
@@ -49,8 +50,8 @@ def interleave(app):
     return bytes(s)
 
 
-def homerider_payload(counter=5, relayed=False, sender=None, **reading):
-    """234-byte payload: a plausible header, then the coded application record of a daily frame."""
+def homerider_payload(counter=5, relayed=False, sender=None, lora_frame=None, **reading):
+    """234-byte payload: a plausible header, then the coded application record (daily unless given)."""
     rng = np.random.default_rng(counter)
     s = bytearray(rng.integers(0, 256, 42, dtype=np.uint8).tobytes())
     a = METER
@@ -63,7 +64,7 @@ def homerider_payload(counter=5, relayed=False, sender=None, **reading):
     s[23] = (counter << 4) | 0x08
     s[24] = 0x33
     s[26:28] = b"\xd5\xab"
-    return bytes(s) + interleave(application_record(counter, **reading))
+    return bytes(s) + interleave(application_record(counter, lora_frame, **reading))
 
 
 def homerider_raw(payload):
@@ -112,6 +113,28 @@ def lora_payload(index_l=INDEX_L, yesterday_l=YESTERDAY_L, hour=8, counter=5, me
     p[32:34] = NIGHT_TIME_S.to_bytes(2, "little")
     p[38:41] = bytes(TEMP_HISTORY_DC)              # the older temperatures
     p[56] = TEMP_DC                                # the latest one
+    return bytes(p)
+
+
+MONTH_DAILY_L = [216 + 37 * d % 900 for d in range(30)]   # fictional daily consumptions of a 30-day month
+
+
+def lora_monthly_payload(month=11, daily_l=None, offset_l=105, counter=8, meter=METER):
+    """The monthly frame: month number, then 31 twelve-bit values (litres of each day, minus an
+    offset; 0 for a day the month does not have), then the offset, doubled."""
+    daily_l = MONTH_DAILY_L if daily_l is None else daily_l
+    values = [v - offset_l for v in daily_l] + [0] * (31 - len(daily_l))
+    nibbles = [month]
+    for v in values:
+        nibbles += [v & 15, (v >> 4) & 15, v >> 8]
+    p = bytearray(65)
+    p[0:3] = b"\x0e\x53\x22"
+    p[3:9] = meter
+    p[11:14] = b"\x03\x33\x67"
+    p[14] = (counter << 4) | 0x0C
+    for i in range(47):
+        p[15 + i] = nibbles[2 * i] | nibbles[2 * i + 1] << 4
+    p[62:65] = (2 * offset_l).to_bytes(3, "little")
     return bytes(p)
 
 

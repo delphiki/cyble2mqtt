@@ -179,6 +179,11 @@ class Output:
         self._entity("sensor", "guess_night_time", {"name": "Daily event time", "state_topic": rd,
                      "value_template": "{{ value_json.night_time }}", "device_class": "timestamp",
                      "entity_category": "diagnostic"})
+        # The monthly frame: each day of the previous month (see lora.read_monthly_record).
+        mo = f"{self.base}/monthly"
+        self._entity("sensor", "last_month", {"name": "Consumption last month", "state_topic": mo,
+                     "value_template": "{{ value_json.total_l }}", "unit_of_measurement": "L",
+                     "device_class": "water", "json_attributes_topic": mo, "icon": "mdi:calendar-month"})
         # Decoded straight from the Homerider frame (see homerider.application):
         # the reading source on a family-B meter, and a live cross-check of the index against LoRa on family A.
         hm = f"{self.base}/homerider"
@@ -381,7 +386,11 @@ class Decoder:
             return False
         payload, crc_ok, channel = res
         rd = lora.read_reading(payload) if crc_ok else None
-        log.debug("LoRa frame on %.1f MHz: crc %s, %s", channel / 1e6, crc_ok, "reading" if rd else "other")
+        month = lora.read_monthly(payload) if crc_ok and not rd else None
+        log.debug("LoRa frame on %.1f MHz: crc %s, %s", channel / 1e6, crc_ok,
+                  "reading" if rd else "monthly" if month else "other")
+        if month and month["meter"] == self.c["meter"]:
+            self._monthly(month, s["t0"])
         if not rd:
             return payload is not None and crc_ok       # a valid LoRa frame of another kind: nothing else to try
         if rd["meter"] != self.c["meter"]:
@@ -509,7 +518,26 @@ class Decoder:
         self._save()
         if info["daily"]:
             self._homerider_reading(info["daily"], e["t0"], ref, has_lora)
+        if info["monthly"]:
+            self._monthly(info["monthly"], e["t0"])
         self.check(force=True)
+
+    def _monthly(self, record, t0):
+        """Publish the monthly frame: the consumption of each day of the previous month.
+
+        The module repeats it every 4 days, over LoRa and Homerider alike: published once per change.
+        """
+        when = dt.datetime.fromtimestamp(t0).astimezone()
+        table = lora.month_table(record, when.date())
+        old = self.state.get("monthly") or {}
+        if {k: old.get(k) for k in table} == table:
+            return
+        log.info("monthly frame from the meter: %s, %s L over %s days",
+                 table["month"], table["total_l"], len(table["daily_l"]))
+        table["received"] = when.isoformat(timespec="seconds")
+        self.out.pub(f"{self.out.base}/monthly", table)
+        self.state["monthly"] = table
+        self._save()
 
     def _homerider_reading(self, daily, t0, ref, has_lora):
         """Publish the figures decoded from the Homerider frame itself (see homerider.application).
@@ -567,6 +595,8 @@ class Decoder:
             self.out.pub(f"{self.out.base}/reading", self.state["reading"])
         if self.state.get("hr"):
             self.out.pub(f"{self.out.base}/homerider", self.state["hr"])
+        if self.state.get("monthly"):
+            self.out.pub(f"{self.out.base}/monthly", self.state["monthly"])
 
 
 def new_pool(workers):
