@@ -1,3 +1,7 @@
+## 0.8.1
+
+- give the Home Assistant app an icon and a logo
+
 ## 0.8.0
 
 - show the changelog in the Home Assistant app update dialog
