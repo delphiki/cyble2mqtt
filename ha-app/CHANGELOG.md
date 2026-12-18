@@ -1,3 +1,9 @@
+## 0.8.0
+
+- show the changelog in the Home Assistant app update dialog
+- fill the Home Assistant statistics from the monthly frame
+- decode the monthly frame, each day of the previous month
+
 ## 0.7.0
 
 - read the whole Homerider record, absolute index included
