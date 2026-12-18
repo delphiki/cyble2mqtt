@@ -13,6 +13,10 @@ sys.path.insert(0, os.path.dirname(os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
+os.environ["TZ"] = "Europe/Paris"                      # the fictional frames are stamped in that zone
+import time  # noqa: E402
+time.tzset()
+
 import hastats  # noqa: E402
 import synth  # noqa: E402
 
@@ -80,6 +84,64 @@ class SeriesAndMessage(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0][0].isoformat(), "2026-11-27T00:00:00+01:00")
         self.assertEqual([v for _, v in rows], [554447, 554898])
+
+    # --- the monthly frame fills the days nobody heard -------------------------------------------
+    NOV = [300 + d for d in range(30)]                       # fictional litres of each day of November
+
+    def _history_file(self, rows):
+        """rows: (time, kind, value) with kind 'reading' (index), 'monthly-hr' or 'monthly-lora' (daily list)."""
+        fd, path = tempfile.mkstemp(suffix=".jsonl")
+        with os.fdopen(fd, "w") as f:
+            for t, kind, value in rows:
+                if kind == "reading":
+                    row = {"path": "lora", "hex": synth.lora_payload(index_l=value).hex()}
+                else:
+                    frame = synth.lora_monthly_payload(month=11, daily_l=value, offset_l=min(value) - 1)
+                    if kind == "monthly-lora":
+                        row = {"path": "lora", "hex": frame.hex()}
+                    else:
+                        raw = synth.homerider_raw(synth.homerider_payload(lora_frame=frame))
+                        row = {"path": "direct", "hex": raw.hex(), "blocks": "v" * 15}
+                f.write(json.dumps({"t": t, **row}) + "\n")
+        return path
+
+    def _series(self, rows):
+        path = self._history_file(rows)
+        try:
+            return {d.astimezone().date().isoformat(): v for d, v in hastats.index_series_from_frames(path)}
+        finally:
+            os.unlink(path)
+
+    def test_monthly_frame_fills_the_previous_month(self):
+        got = self._series([("2026-12-01T08:55:00+01:00", "reading", 500000),
+                            ("2026-12-02T08:55:00+01:00", "reading", 500400),
+                            ("2026-12-03T11:12:00+01:00", "monthly-hr", self.NOV)])
+        self.assertEqual(len(got), 32)                           # 30 days of November + the two readings
+        self.assertEqual(got["2026-11-30"], 500000 - self.NOV[29])
+        self.assertEqual(got["2026-11-01"], 500000 - sum(self.NOV))
+        self.assertEqual(got["2026-12-02"], 500400)
+
+    def test_monthly_lora_frame_fills_the_previous_month_too(self):
+        got = self._series([("2026-12-01T08:55:00+01:00", "reading", 500000),
+                            ("2026-12-03T11:11:30+01:00", "monthly-lora", self.NOV)])
+        self.assertEqual(got["2026-11-01"], 500000 - sum(self.NOV))
+
+    def test_a_reading_inside_the_month_anchors_it_as_well(self):
+        got = self._series([("2026-11-10T08:55:00+01:00", "reading", 400000),
+                            ("2026-12-03T11:12:00+01:00", "monthly-hr", self.NOV)])
+        self.assertEqual(got["2026-11-09"], 400000 - self.NOV[8])
+        self.assertEqual(got["2026-12-01"], 400000 + sum(self.NOV[9:]))
+
+    def test_monthly_frame_without_any_reading_to_anchor_it_adds_nothing(self):
+        got = self._series([("2026-12-05T08:55:00+01:00", "reading", 500000),
+                            ("2026-12-07T11:12:00+01:00", "monthly-hr", self.NOV)])
+        self.assertEqual(got, {"2026-12-05": 500000})
+
+    def test_monthly_frame_that_contradicts_the_readings_is_left_out(self):
+        got = self._series([("2026-11-30T08:55:00+01:00", "reading", 499000),      # the table says 329 L that day
+                            ("2026-12-01T08:55:00+01:00", "reading", 500000),
+                            ("2026-12-03T11:12:00+01:00", "monthly-hr", self.NOV)])
+        self.assertEqual(got, {"2026-11-30": 499000, "2026-12-01": 500000})
 
     def test_series_missing_file(self):
         self.assertEqual(hastats.index_series_from_frames("/nonexistent/frames.jsonl"), [])

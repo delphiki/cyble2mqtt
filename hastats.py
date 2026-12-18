@@ -28,6 +28,7 @@ import struct
 import sys
 from urllib.parse import urlsplit
 
+import homerider
 import lora
 
 log = logging.getLogger("cyble2mqtt.hastats")
@@ -39,13 +40,47 @@ def statistic_id(meter):
     return f"cyble2mqtt:{meter}_water"
 
 
+def _monthly_table(row, when):
+    """The month table of a logged frame (LoRa or Homerider) if it is a monthly one, else None."""
+    if row.get("path") == "lora":
+        record = lora.read_monthly(bytes.fromhex(row["hex"]))
+    else:
+        info = homerider.decode_from_copies([(homerider.payload(bytes.fromhex(row["hex"])), row.get("blocks") or "")])
+        record = info and info["monthly"]
+    return lora.month_table(record, when.date()) if record else None
+
+
+def _fill_from_month(by_day, table):
+    """Adds to by_day ({date: index_l}) the midnights of one month, from its table of daily consumptions.
+
+    The table gives differences only: it needs a reading somewhere between the 1st of that month and
+    the 1st of the next to hang on. Readings always win, and a table that disagrees with two of them
+    is left out altogether rather than trusted.
+    """
+    year, month = (int(x) for x in table["month"].split("-"))
+    first = dt.date(year, month, 1)
+    before = [0]                                         # litres used in the month before each midnight
+    for litres in table["daily_l"]:
+        before.append(before[-1] + litres)
+    days = [first + dt.timedelta(days=k) for k in range(len(before))]
+    starts = {by_day[d] - used for d, used in zip(days, before) if d in by_day}
+    if len(starts) != 1:
+        if starts:
+            log.warning("the monthly frame of %s disagrees with the readings: not used", table["month"])
+        return
+    start = starts.pop()
+    for d, used in zip(days, before):
+        by_day.setdefault(d, start + used)
+
+
 def index_series_from_frames(path):
     """Reads frames.jsonl and returns [(midnight_datetime, index_l), ...], one row per day, sorted.
 
-    Only LoRa frames carry the reading; each reports the index at the midnight of its own day, so a
-    day heard twice (morning and evening) collapses to a single row (the later value wins).
+    A daily LoRa frame reports the index at the midnight of its own day, so a day heard twice
+    (morning and evening) collapses to a single row (the later value wins). A monthly frame, LoRa or
+    Homerider, then fills the days of the previous month that no reading covers.
     """
-    by_day = {}
+    by_day, months = {}, {}
     try:
         f = open(path)
     except OSError as e:
@@ -55,19 +90,19 @@ def index_series_from_frames(path):
         for line in f:
             try:
                 row = json.loads(line)
-            except ValueError:
+                when = dt.datetime.fromisoformat(row["t"])
+                rd = lora.read_reading(bytes.fromhex(row["hex"])) if row.get("path") == "lora" else None
+                table = None if rd else _monthly_table(row, when)
+            except (ValueError, KeyError, TypeError, IndexError, struct.error):
                 continue
-            if row.get("path") != "lora" or not row.get("hex") or not row.get("t"):
-                continue
-            try:
-                rd = lora.read_reading(bytes.fromhex(row["hex"]))
-            except (ValueError, struct.error):
-                rd = None
-            if not rd:
-                continue
-            midnight = dt.datetime.fromisoformat(row["t"]).replace(hour=0, minute=0, second=0, microsecond=0)
-            by_day[midnight] = rd["index_l"]            # same day heard twice: keep the later reading
-    return sorted(by_day.items())
+            if rd:
+                by_day[when.date()] = rd["index_l"]     # same day heard twice: keep the later reading
+            elif table:
+                months[table["month"]] = table
+    for month in sorted(months, reverse=True):           # latest first: a filled month anchors the one before
+        _fill_from_month(by_day, months[month])
+    # local midnight of each day (naive -> local zone, so a month that spans a clock change stays right)
+    return [(dt.datetime.combine(d, dt.time()).astimezone(), v) for d, v in sorted(by_day.items())]
 
 
 def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", statistic=None, spread=False):

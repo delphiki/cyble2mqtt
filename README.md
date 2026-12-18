@@ -172,8 +172,8 @@ meter **Index** itself comes from it.
 
 **The monthly frame.** On the 3rd of each month, then every 4 days, the module sends another frame: the
 consumption of **each day of the previous month**. cyble2mqtt publishes it on `cyble2mqtt/<address>/monthly`
-(`month`, `daily_l`, `total_l`) and as **Consumption last month**. It is the module's own record, so it fills
-the days the radio was not listening.
+(`month`, `daily_l`, `total_l`) and as **Consumption last month**. It is the module's own record, so it also
+fills the days the radio was not listening in the [Energy dashboard statistics](#correct-dates-in-the-energy-dashboard-optional).
 
 ---
 
@@ -206,6 +206,10 @@ docker compose exec cyble2mqtt python3 hastats.py --backfill
 docker compose exec cyble2mqtt python3 hastats.py --backfill --dry-run   # preview, sends nothing
 docker compose exec cyble2mqtt python3 hastats.py --backfill --reset     # wipe the statistic first, then re-import
 ```
+
+The **monthly frame** extends that history: once one has been received, each day of the month it describes
+is added too, counted back from the nearest reading — so the days before cyble2mqtt was installed, or a day
+the radio missed, get their bar. Readings always win, and a monthly frame that disagrees with them is ignored.
 
 Rows are matched by timestamp, so the backfill and the twice-daily live push are both safe to repeat. Each
 day's consumption is dated on the day it was actually used (the reading, taken at midnight, is the total at the
