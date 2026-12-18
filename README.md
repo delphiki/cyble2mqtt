@@ -1,3 +1,5 @@
+<p align="center"><img src="ha-app/icon.png" alt="cyble2mqtt icon: a water drop carrying radio waves" width="128"></p>
+
 # cyble2mqtt
 
 Read your **Itron Cyble G3-ITR** water-meter radio module (Homerider / Birdz network, 868 MHz) with a
