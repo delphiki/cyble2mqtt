@@ -5,6 +5,8 @@ Repeaters: same format at 19.2 kchips/s around 868.43-868.56 MHz; they copy the 
 """
 import numpy as np
 
+import lora
+
 FS = 600e3                      # working sample rate after the first decimation
 SYNC_WMBUS = "000111011010010110"
 _TPL = "10" * 16 + SYNC_WMBUS   # end of preamble + sync word, as transmitted
@@ -299,83 +301,124 @@ def merge(copies):
     return bytes(out), "".join(status)
 
 
-# --- Proprietary daily-record decoding --------------------------------------------------------
-# The Homerider daily record is NOT standard wM-Bus and NOT encrypted (wmbusmeters reports the TPL
-# header as `not-encrypted`): it is a proprietary *bit-plane interleaving*. Each measurement is
-# stored one bit per byte, at a FIXED bit position, spread across two 8-byte runs of odd offsets;
-# several fields share the same bytes on different bit planes. This was reverse-engineered on the
-# author's family-A meter and verified against the clear LoRa reading — index, consumption,
-# temperature and the night figures all reconstruct exactly on every jointly-captured reading
-# (17/17 over a ~3-week window). The container is
-# believed to be fleet-wide (same format across meters, only the values differ); confirm on others.
+# --- The application record ---------------------------------------------------------------------
+# Past the header (blocks 0-2), the Homerider payload is NOT standard wM-Bus and NOT encrypted
+# (wmbusmeters reports the TPL header as `not-encrypted`). Blocks 3-14 are an interleaved,
+# error-protected copy of 96 application bytes:
 #
-#   run 1: bit k -> byte 153-2k (k=0..7)        run 2: bit k -> byte 169-2k (k=0..7, i.e. 169..155)
-#     bit 0 of each byte : daily-event time, seconds after midnight          (run1=low8, run2=+6)
-#     bit 1 of each byte : 2-day consumption (= index[J]-index[J-2]), litres (run1=low8, run2=+3)
-#     bit 3 (run 2)      : yesterday's consumption, litres  (+ bits 8/9 at byte 144/142, bit 2)
-#     bit 5 of each byte : water index at midnight, litres  (run1=low8, run2=high8 -> low 16 bits)
-#   temperature (0.1 degC): bit 5 of bytes 185..175, low 6 bits | 0x40
+#   - the 12 blocks go by pairs; a pair carries 16 application bytes as eight 16-bit words;
+#   - each word is spread one bit per byte over the ODD bytes of the pair, on one bit plane:
+#     bit k of the word sits in the k-th odd byte counted back from the end of the first block
+#     (k = 0..7), then of the second block (k = 8..15). Plane 0 holds the last word of the pair;
+#   - the EVEN bytes hold, the same way, 16 parity bits for that word (see parity()).
+#
+# So one corrupted byte only costs one bit to each of 8 codewords, which the parity can absorb.
+# The 96 bytes of a daily frame are `02 6e 01 12`, 40 zeros, then bytes 14..64 of the LoRa frame of
+# the same transmission, verbatim, then `63`. The reading is therefore complete in this frame too
+# (32-bit index included), and lora.read_record() parses both.
+#
+# Worked out on the author's family-A meter, over three weeks: the parity holds on every word of
+# every frame (1776/1776, rarer frame types included) and the record equals the LoRa bytes on every
+# transmission received both ways (26/26). EXPERIMENTAL on a family-B meter, where no LoRa frame
+# exists to compare with.
 
-def _run1(s, plane):
-    return sum(((s[153 - 2 * k] >> plane) & 1) << k for k in range(8))
+APPLICATION_START = 42   # first payload byte of block 3
+RECORD_OFFSET = 30       # application byte = LoRa byte + 30 (LoRa 14..64 -> application 44..94)
+
+# Parity bits of each data bit of a word: a linear [32,16] code of minimum distance 8, with the
+# weight distribution of the Reed-Muller code RM(2,5). Fitted on real frames (rank 16, no conflict).
+_PARITY = (0xd512, 0xa925, 0x514b, 0xa196, 0x1e32, 0x3c64, 0x78c8, 0xaf8f,
+           0x5f1f, 0xbd3e, 0x797d, 0xf1fa, 0xbeea, 0x23ca, 0x1a8b, 0x6b09)
 
 
-def _run2(s, plane, nbits):
-    return sum(((s[169 - 2 * k] >> plane) & 1) << k for k in range(nbits))
+def parity(word):
+    """The 16 parity bits sent alongside a 16-bit data word."""
+    out = 0
+    for i, mask in enumerate(_PARITY):
+        if (word >> i) & 1:
+            out ^= mask
+    return out
+
+
+def _words(s, pair, even):
+    """The eight 16-bit words of a pair of blocks, by bit plane: data (odd bytes) or parity (even)."""
+    last = APPLICATION_START + 32 * pair + (14 if even else 15)
+    return [sum(((s[last - 2 * k] >> plane) & 1) << k for k in range(8))
+            | sum(((s[last + 16 - 2 * k] >> plane) & 1) << (8 + k) for k in range(8))
+            for plane in range(8)]
+
+
+def parity_ok(s, pair):
+    """True if the eight words of this pair of blocks (0-5) all agree with their parity bits."""
+    if len(s) < APPLICATION_START + 32 * (pair + 1):
+        return False
+    return all(parity(d) == p for d, p in zip(_words(s, pair, False), _words(s, pair, True)))
+
+
+def application(s):
+    """The 96 application bytes of a Homerider payload (234 bytes, from payload()), or None if cut short."""
+    if len(s) < APPLICATION_START + 192:
+        return None
+    out = bytearray(96)
+    for pair in range(6):
+        for plane, word in enumerate(_words(s, pair, False)):
+            out[16 * pair + 14 - 2 * plane] = word & 0xFF
+            out[16 * pair + 15 - 2 * plane] = word >> 8
+    return bytes(out)
 
 
 def decode_daily(s):
-    """Decode the proprietary daily record from a Homerider payload (234 bytes, from payload()).
+    """The daily record of a Homerider payload: the fields of lora.read_record(), or None.
 
-    Returns a dict, or None if the frame is too short. Keys:
-      index16        : LOW 16 BITS of the midnight water index, in litres. It wraps every 65536 L
-                       (~4 months at typical use); anchor it with a known reading — or, on a
-                       family-A meter, with the LoRa frame — to recover the absolute index.
-      yesterday_l    : consumption of the previous day, in litres.
-      temperature_dc : temperature in 0.1 degC (valid ~6.4-12.8 degC; higher bits not yet located).
-      consumption_2d_l : consumption over the last two days (= index[J]-index[J-2], = yesterday +
-                       the day before), in litres. Matches the LoRa frame's own value on every
-                       jointly-captured reading (17/17).
-      night_time_s   : a daily-event time, in seconds after midnight (~02:xx; exact meaning unconfirmed).
-
-    Reverse-engineered and verified on the author's family-A meter; EXPERIMENTAL on other meters.
-    This is a bit-plane encoding, not a cipher: no key is involved.
+    None if the frame is cut short or carries another record type. No key is involved: this is an
+    interleaving, not a cipher.
     """
-    if len(s) < 186:
+    app = application(s)
+    if app is None:
         return None
-    return {
-        "index16": _run1(s, 5) | (_run2(s, 5, 8) << 8),
-        "yesterday_l": _run2(s, 3, 8) | (((s[144] >> 2) & 1) << 8) | (((s[142] >> 2) & 1) << 9),
-        "temperature_dc": sum(((s[185 - 2 * k] >> 5) & 1) << k for k in range(6)) | 0x40,
-        "consumption_2d_l": _run1(s, 1) | (_run2(s, 1, 3) << 8),
-        "night_time_s": _run1(s, 0) | (_run2(s, 0, 6) << 8),
-    }
+    return lora.read_record(bytes(14) + app[RECORD_OFFSET + 14:RECORD_OFFSET + 65])
 
 
-# bytes each piece of information needs, to decide field by field what survived the combining
+# which pair of blocks (0-5) each piece of the daily record comes from: LoRa bytes 18-33, 34-49, 50-65
+_READING_PAIR, _HISTORY_PAIR, _LATEST_PAIR, _COUNTER_PAIR = 3, 4, 5, 2
 _FAMILY_BYTES = (23, 24)
-_DAILY_BYTES = (139, 185)   # the bit-plane runs and the temperature bytes
+
+
+def _pair_ok(p, status, pair):
+    """A pair of blocks can be trusted if its block CRCs are good or, failing that, its parity holds.
+
+    The parity matters for the last block of a direct frame, whose check bytes are often cut off.
+    """
+    first = APPLICATION_START + 32 * pair
+    return len(p) >= first + 32 and (blocks_ok(status, first, first + 31) or parity_ok(p, pair))
 
 
 def decode_from_copies(copies):
-    """Merge the copies of one transmission and decode whatever the block CRCs vouch for.
+    """Merge the copies of one transmission and decode whatever can be vouched for.
 
     copies: an iterable of (payload, block_status) for the direct frame and/or its relayed copy.
     Returns None if there is no copy, otherwise a dict:
         payload, status : the block-combined frame (see merge)
         frame_type      : from the merged frame, or 'damaged' while a block is still wrong
         family          : 'A'/'B' if the family markers survived, else None
-        daily           : decode_daily() if the daily-record blocks survived, else None
-    The daily record decodes as soon as its own blocks are intact, even if an unrelated block is not.
+        daily           : decode_daily() if the blocks holding the reading survived, else None;
+                          the fields held by other blocks are left out if those did not survive
+    The reading decodes as soon as its own blocks are intact, even if an unrelated block is not.
     """
     merged = merge(copies)
     if merged is None:
         return None
     p, s = merged
+    daily = decode_daily(p) if len(p) >= APPLICATION_START + 192 and _pair_ok(p, s, _READING_PAIR) else None
+    if daily:
+        for key, pair in (("counter", _COUNTER_PAIR), ("temperature_history_dc", _HISTORY_PAIR),
+                          ("temperature_dc", _LATEST_PAIR)):
+            if not _pair_ok(p, s, pair):
+                del daily[key]
     return {
         "payload": p,
         "status": s,
         "frame_type": frame_type(p) if s.count("x") == 0 else "damaged",
         "family": family(p) if blocks_ok(s, *_FAMILY_BYTES) else None,
-        "daily": decode_daily(p) if blocks_ok(s, *_DAILY_BYTES) else None,
+        "daily": daily,
     }

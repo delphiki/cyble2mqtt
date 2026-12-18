@@ -187,29 +187,34 @@ def decode(iq_u8, centre_hz, rate):
     return (res[0], res[1], best[1]) if res else None
 
 
-def read_reading(p):
-    """Meter reading fields of a Homerider LoRa payload, or None if it is not that frame type.
+def read_record(p):
+    """Fields of the daily application record, or None if this is another record type.
 
-    Every field below is confirmed: it matches the value decoded independently from the Homerider
-    frame (bit-plane) on every reading captured by both frames (17/17 over a ~3-week window).
-    consumption_2d_l was formerly guessed to be a night flow; it is in fact the two-day consumption
-    (= index[J]-index[J-2]), verified to the litre over that window (19/19). The
-    temperature comes as a three-day history (today at byte 38, then the two previous days).
-    night_time_s is a genuine seconds-after-midnight value (~02:xx); only *what* it times is unsure.
+    p is indexed like the LoRa frame. Only bytes 14..64 are read: the Homerider frame carries those
+    very bytes (see homerider.application), so both frames go through this one parser.
+
+    consumption_2d_l is the two-day consumption (= index[J]-index[J-2]), verified to the litre.
+    night_time_s is a seconds-after-midnight value (~02:xx); what it times is not known.
+    temperature_dc (byte 56) is the latest temperature, in 0.1 degC; bytes 38, 39 and 40 repeat it
+    2, 3 and 4 readings later (temperature_history_dc), so they lag two days behind byte 56.
     """
-    if len(p) != 65 or p[1:3] != b"\x53\x22" or p[0] != 0x0E:
-        return None
-    if p[20:22] != b"\x04\x20":                    # another, rarer frame type lacks these fields
+    if p[20:22] != b"\x04\x20":                    # another, rarer record type lacks these fields
         return None
     return {
-        "meter": p[3:9].hex(),
         "counter": p[14] >> 4,
         "index_l": struct.unpack("<I", p[22:26])[0],
         "hour": p[26],
         "yesterday_l": int.from_bytes(p[27:30], "little"),
         "consumption_2d_l": int.from_bytes(p[30:32], "little"),   # yesterday + the day before
         "night_time_s": int.from_bytes(p[32:34], "little"),       # daily event time, s after midnight
-        "temperature_dc": p[38],                                  # temperature today (0.1 degC)
-        "temperature_prev_dc": p[39],                             # J-1
-        "temperature_prev2_dc": p[40],                            # J-2
+        "temperature_dc": p[56],
+        "temperature_history_dc": [p[38], p[39], p[40]],
     }
+
+
+def read_reading(p):
+    """Meter reading fields of a Homerider LoRa payload, or None if it is not that frame type."""
+    if len(p) != 65 or p[1:3] != b"\x53\x22" or p[0] != 0x0E:
+        return None
+    record = read_record(p)
+    return record and {"meter": p[3:9].hex(), **record}

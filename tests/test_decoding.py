@@ -60,34 +60,46 @@ class HomeriderFrame(unittest.TestCase):
         self.assertIsNone(homerider.read_header(synth.homerider_raw(bytes(p))))
 
 
-class HomeriderDaily(unittest.TestCase):
-    """The proprietary daily record (bit-plane layout) and the 16-bit index lift."""
+class HomeriderRecord(unittest.TestCase):
+    """The application record: de-interleaving, parity code, and the fields it shares with LoRa."""
 
-    def test_decode_round_trip(self):
-        p = synth.encode_daily(synth.homerider_payload(counter=7))
-        self.assertEqual(homerider.decode_daily(p), {
-            "index16": synth.DAILY["index16"], "yesterday_l": synth.DAILY["yesterday_l"],
-            "temperature_dc": synth.DAILY["temperature_dc"],
-            "consumption_2d_l": synth.DAILY["consumption_2d_l"],
-            "night_time_s": synth.DAILY["night_time_s"]})
+    def test_application_bytes(self):
+        p = synth.homerider_payload(counter=7)
+        self.assertEqual(homerider.application(p), synth.application_record(counter=7))
+        self.assertIsNone(homerider.application(p[:200]))
 
-    def test_decode_other_values(self):
-        p = synth.encode_daily(synth.homerider_payload(), index16=0x0001, yesterday_l=0,
-                               temperature_dc=0x4B, consumption_2d_l=0, night_time_s=1)
-        d = homerider.decode_daily(p)
-        self.assertEqual((d["index16"], d["yesterday_l"], d["night_time_s"]), (1, 0, 1))
+    def test_daily_record_is_the_lora_record(self):
+        # the Homerider frame carries bytes 14..64 of the LoRa frame: same parser, same fields
+        p = synth.homerider_payload(counter=7, index_l=0x12345678, yesterday_l=70000, hour=20)
+        expected = lora.read_reading(synth.lora_payload(counter=7, index_l=0x12345678, yesterday_l=70000, hour=20))
+        del expected["meter"]
+        self.assertEqual(homerider.decode_daily(p), expected)
+        self.assertEqual(expected["index_l"], 0x12345678)       # the full 32-bit index, no anchor needed
+
+    def test_other_frame_type_has_no_daily_record(self):
+        app = bytearray(synth.application_record())
+        app[50:52] = b"\x52\x61"                                 # not the 04 20 marker of a daily record
+        p = synth.homerider_payload()[:42] + synth.interleave(bytes(app))
+        self.assertIsNone(homerider.decode_daily(p))
 
     def test_decode_needs_full_frame(self):
         self.assertIsNone(homerider.decode_daily(b"\x00" * 150))
 
-    def test_lift_index(self):
-        import cyble2mqtt
-        lift = cyble2mqtt.lift_index
-        self.assertIsNone(lift(0x1234, None, None))              # no reference yet
-        self.assertEqual(lift(0x1234, None, 0x51234), 0x51234)   # anchored on a known reading
-        self.assertEqual(lift(0x0100, 0x5FF00, None), 0x60100)   # low bits wrapped past 65535
-        self.assertEqual(lift(0x0100, None, 0x5FF00), 0x60100)   # same, from the anchor directly
-        self.assertEqual(lift(0x3000, 0x12000, None), 0x13000)   # ordinary increment, no wrap
+    def test_parity_code(self):
+        self.assertEqual(homerider.parity(0x0000), 0x0000)
+        self.assertEqual(homerider.parity(0x0008), 0xa196)       # as observed on real frames
+        self.assertEqual(homerider.parity(0x0003), homerider.parity(1) ^ homerider.parity(2))   # linear
+        # a [32,16] code of minimum distance 8: three wrong bits in a word can never go unnoticed
+        weights = [bin(d).count("1") + bin(homerider.parity(d)).count("1") for d in range(1, 1 << 16)]
+        self.assertEqual(min(weights), 8)
+
+    def test_parity_ok(self):
+        p = synth.homerider_payload()
+        self.assertTrue(all(homerider.parity_ok(p, pair) for pair in range(6)))
+        bad = bytearray(p)
+        bad[42 + 32 * 3 + 5] ^= 0x20                             # one data bit of the 4th pair
+        self.assertFalse(homerider.parity_ok(bytes(bad), 3))
+        self.assertTrue(homerider.parity_ok(bytes(bad), 2))
 
 
 class HomeriderCombine(unittest.TestCase):
@@ -98,42 +110,57 @@ class HomeriderCombine(unittest.TestCase):
     """
 
     @staticmethod
-    def _damage(payload, block):
-        """(payload, status) for a 15-block frame with one block's bytes flipped and marked 'x'."""
+    def _damage(payload, block, mark="x"):
+        """(payload, status) for a 15-block frame with one block's bytes flipped and marked."""
         a = 0 if block == 0 else 10 + 16 * (block - 1)
         b = 10 if block == 0 else 10 + 16 * block
         p = bytearray(payload)
         for i in range(a, b):
             p[i] ^= 0xFF
         s = list("v" * 15)
-        s[block] = "x"
+        s[block] = mark
         return bytes(p), "".join(s)
 
     def test_merge_takes_each_block_from_a_good_copy(self):
-        good = synth.encode_daily(synth.homerider_payload(counter=7))
+        good = synth.homerider_payload(counter=7)
         direct = self._damage(good, 9)     # the direct frame lost block 9 (part of the index)
-        relay = self._damage(good, 11)     # the relayed copy lost block 11 (the temperature)
+        relay = self._damage(good, 11)     # the relayed copy lost block 11
         merged_p, merged_s = homerider.merge([direct, relay])
         self.assertEqual(merged_s, "v" * 15)
         self.assertEqual(merged_p, good)
 
     def test_combining_recovers_the_reading(self):
-        good = synth.encode_daily(synth.homerider_payload(counter=7))
+        good = synth.homerider_payload(counter=7)
         info = homerider.decode_from_copies([self._damage(good, 9), self._damage(good, 11)])
         self.assertEqual(info["daily"], homerider.decode_daily(good))
         self.assertEqual(info["frame_type"], "daily")
 
     def test_decodes_despite_an_unrelated_damaged_block(self):
         # a single copy, damaged on block 5 (outside the daily record): the reading still decodes
-        good = synth.encode_daily(synth.homerider_payload(counter=7))
+        good = synth.homerider_payload(counter=7)
         info = homerider.decode_from_copies([self._damage(good, 5)])
         self.assertEqual(info["daily"], homerider.decode_daily(good))
         self.assertEqual(info["frame_type"], "damaged")
 
     def test_no_decode_when_a_daily_block_is_lost_in_every_copy(self):
-        good = synth.encode_daily(synth.homerider_payload(counter=7))
+        good = synth.homerider_payload(counter=7)
         info = homerider.decode_from_copies([self._damage(good, 9), self._damage(good, 9)])
         self.assertIsNone(info["daily"])
+
+    def test_a_lost_temperature_block_only_costs_the_temperature(self):
+        # the latest temperature sits in the last pair of blocks; the reading is in an earlier one
+        good = synth.homerider_payload(counter=7)
+        daily = homerider.decode_from_copies([self._damage(good, 13)])["daily"]
+        self.assertEqual(daily["index_l"], synth.INDEX_L)
+        self.assertNotIn("temperature_dc", daily)
+        self.assertEqual(daily["temperature_history_dc"], list(synth.TEMP_HISTORY_DC))
+
+    def test_parity_vouches_for_a_block_whose_crc_was_cut_off(self):
+        # a direct frame often ends before the check bytes of its last block ('?'): the parity
+        # code of the record still proves that the data bytes are right
+        good = synth.homerider_payload(counter=7)
+        info = homerider.decode_from_copies([(good, "v" * 14 + "?")])
+        self.assertEqual(info["daily"], homerider.decode_daily(good))
 
 
 class HomeriderRadio(unittest.TestCase):
@@ -170,14 +197,15 @@ class LoRaFrame(unittest.TestCase):
         self.assertEqual(rd, {"meter": synth.METER.hex(), "counter": 5, "index_l": synth.INDEX_L,
                               "hour": 20, "yesterday_l": synth.YESTERDAY_L,
                               "consumption_2d_l": synth.CONSUMPTION_2D, "night_time_s": synth.NIGHT_TIME_S,
-                              "temperature_dc": synth.TEMP_DC, "temperature_prev_dc": synth.TEMP_PREV_DC,
-                              "temperature_prev2_dc": synth.TEMP_PREV2_DC})
+                              "temperature_dc": synth.TEMP_DC,
+                              "temperature_history_dc": list(synth.TEMP_HISTORY_DC)})
 
-    def test_temperature_history(self):
-        # the LoRa frame carries three days of temperature: today (38), yesterday (39), two days ago (40)
-        rd = lora.read_reading(synth.lora_payload())
-        self.assertEqual((rd["temperature_dc"], rd["temperature_prev_dc"], rd["temperature_prev2_dc"]),
-                         (synth.TEMP_DC, synth.TEMP_PREV_DC, synth.TEMP_PREV2_DC))
+    def test_latest_temperature_is_byte_56(self):
+        # byte 56 is the freshest measurement; bytes 38-40 repeat it 2, 3 and 4 readings later
+        p = bytearray(synth.lora_payload())
+        p[56], p[38] = 111, 99
+        rd = lora.read_reading(bytes(p))
+        self.assertEqual((rd["temperature_dc"], rd["temperature_history_dc"][0]), (111, 99))
 
     def test_other_frame_type_has_no_reading(self):
         p = bytearray(synth.lora_payload())
@@ -249,7 +277,10 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(reading["yesterday_l"], synth.YESTERDAY_L)
             self.assertEqual(reading["index_time"], "2026-01-15T00:00:00+01:00")
             self.assertEqual(reading["consumption_2d_l"], synth.CONSUMPTION_2D)
-            self.assertEqual(reading["temperature_prev_c"], synth.TEMP_PREV_DC / 10)
+            self.assertEqual(reading["temperature_c"], synth.TEMP_DC / 10)
+            # the Homerider frame alone yields the same absolute index as LoRa
+            self.assertNotIn("does not match", log)
+            self.assertIn('/homerider {"index_l": %d,' % synth.INDEX_L, log)
 
 
 if __name__ == "__main__":
