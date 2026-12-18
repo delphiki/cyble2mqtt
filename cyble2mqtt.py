@@ -68,9 +68,6 @@ def config():
         "ha_url": get("HA_URL"), "ha_token": get("HA_TOKEN"),
         "ha_unit": get("HA_UNIT", "L"), "ha_statistic": get("HA_STATISTIC"),
         "ha_spread": str(get("HA_SPREAD", "0")).lower() in ("1", "true", "yes"),
-        # Current index in litres, read once from the utility: anchors the absolute index decoded
-        # from the Homerider frame on a meter that has no clear LoRa frame (family B). See README.
-        "index_anchor": int(get("INDEX_ANCHOR", 0)) or None,
     }
     if not c["mqtt_host"] and os.environ.get("SUPERVISOR_TOKEN"):   # app: broker credentials provided
         try:
@@ -169,9 +166,10 @@ class Output:
         self._entity("sensor", "index_time", {"name": "Index date", "state_topic": rd,
                      "value_template": "{{ value_json.index_time }}", "device_class": "timestamp",
                      "entity_category": "diagnostic"})
-        # Confirmed by cross-decoding the Homerider frame (17/17 jointly-captured readings). "Night flow" was a wrong guess: the
-        # field is the two-day consumption (index[J]-index[J-2]). The object ids keep the historical
-        # "guess_" prefix so the Home Assistant entities and their history survive the rename.
+        # Once hypotheses, since confirmed: the LoRa and Homerider frames carry the same record.
+        # "Night flow" was a wrong guess: the field is the two-day consumption (index[J]-index[J-2]).
+        # The object ids keep the historical "guess_" prefix so the Home Assistant entities and
+        # their history survive the rename.
         self._entity("sensor", "guess_temperature", {"name": "Temperature", "state_topic": rd,
                      "value_template": "{{ value_json.temperature_c }}", "unit_of_measurement": "°C",
                      "device_class": "temperature", "entity_category": "diagnostic", "icon": "mdi:thermometer-water"})
@@ -181,14 +179,7 @@ class Output:
         self._entity("sensor", "guess_night_time", {"name": "Daily event time", "state_topic": rd,
                      "value_template": "{{ value_json.night_time }}", "device_class": "timestamp",
                      "entity_category": "diagnostic"})
-        # Temperature of the previous two days (LoRa carries a three-day history); off by default.
-        for obj, nm, key in (("temperature_prev", "Temperature (yesterday)", "temperature_prev_c"),
-                             ("temperature_prev2", "Temperature (2 days ago)", "temperature_prev2_c")):
-            self._entity("sensor", obj, {"name": nm, "state_topic": rd,
-                         "value_template": "{{ value_json." + key + " }}", "unit_of_measurement": "°C",
-                         "device_class": "temperature", "entity_category": "diagnostic",
-                         "enabled_by_default": False, "icon": "mdi:thermometer-water"})
-        # Decoded straight from the Homerider frame (bit-plane layout, see homerider.decode_daily):
+        # Decoded straight from the Homerider frame (see homerider.application):
         # the reading source on a family-B meter, and a live cross-check of the index against LoRa on family A.
         hm = f"{self.base}/homerider"
         self._entity("sensor", "hr_index", {"name": "Index (Homerider)", "state_topic": hm,
@@ -329,23 +320,6 @@ def detector(c, q_blocks, q_bursts):
 
 
 # --- decoding and transmissions ---------------------------------------------------------------
-def lift_index(low16, prev_abs, anchor):
-    """Lift the 16-bit index decoded from a Homerider frame to an absolute litre count.
-
-    The Homerider daily record only carries the low 16 bits of the index (it wraps every 65536 L).
-    We recover the absolute value by tracking roll-overs from a reference: `prev_abs`, the last
-    absolute index we published, if any; otherwise `anchor`, a known reading (the LoRa index on
-    family A, or the INDEX_ANCHOR option on family B). Returns None if neither is available yet.
-    """
-    ref = prev_abs if prev_abs is not None else anchor
-    if ref is None:
-        return None
-    value = (ref & ~0xFFFF) | low16
-    if value + 0x8000 < ref:                 # low 16 bits wrapped past 65535 since the reference
-        value += 0x10000
-    return value
-
-
 class Decoder:
     def __init__(self, c, output, pool=None):
         self.c, self.out, self.pool = c, output, pool
@@ -418,12 +392,10 @@ class Decoder:
         reading = {"index_l": rd["index_l"], "index_time": midnight.isoformat(timespec="seconds"),
                    "yesterday_l": rd["yesterday_l"], "received": when.isoformat(timespec="seconds"),
                    "counter": rd["counter"], "level": s["level"], "channel_mhz": round(channel / 1e6, 1),
-                   # confirmed by cross-decoding the Homerider frame (17/17 jointly-captured readings): 2-day consumption,
-                   # three days of temperature, and the daily-event time.
                    "consumption_2d_l": rd["consumption_2d_l"],
                    "temperature_c": round(rd["temperature_dc"] / 10, 1),
-                   "temperature_prev_c": round(rd["temperature_prev_dc"] / 10, 1),
-                   "temperature_prev2_c": round(rd["temperature_prev2_dc"] / 10, 1),
+                   # the same measurement as it was 2, 3 and 4 readings ago
+                   "temperature_history_c": [round(t / 10, 1) for t in rd["temperature_history_dc"]],
                    "night_time": event_time.isoformat(timespec="seconds")}
         log.info("LoRa reading from the meter: %s L at %s, %s L the day before",
                  rd["index_l"], reading["index_time"], rd["yesterday_l"])
@@ -540,48 +512,38 @@ class Decoder:
         self.check(force=True)
 
     def _homerider_reading(self, daily, t0, ref, has_lora):
-        """Publish the figures decoded from the Homerider frame itself (proprietary bit-plane layout).
+        """Publish the figures decoded from the Homerider frame itself (see homerider.application).
 
-        On a family-B meter (no clear LoRa frame) this is the only source of the reading, and it also
-        drives the Index and Consumption sensors. The Homerider index is only 16 bits wide, so it is
-        lifted to an absolute litre count by tracking roll-overs from an anchor: the LoRa reading on
-        family A (which also live-validates the decoder), or the INDEX_ANCHOR option on family B.
+        The frame carries the same record as the LoRa frame, absolute index included. On a family-B
+        meter (no LoRa frame) it is the only source of the reading and drives the Index and
+        Consumption sensors; on family A it is a live cross-check of the LoRa reading.
         """
         when = dt.datetime.fromtimestamp(t0).astimezone()
         midnight = when.replace(hour=0, minute=0, second=0, microsecond=0)
-        if has_lora and self.state.get("reading"):
-            true_l = self.state["reading"]["index_l"]
-            index_l = lift_index(daily["index16"], None, true_l)
-            if index_l is not None and index_l != true_l:
-                log.warning("Homerider-decoded index %s L does not match the LoRa index %s L "
-                            "(bit-plane layout may differ on this meter)", index_l, true_l)
-        else:
-            prev = (self.state.get("hr") or {}).get("index_l")
-            index_l = lift_index(daily["index16"], prev, self.c.get("index_anchor"))
+        index_l = daily["index_l"]
+        lora_rd = self.state.get("reading") if has_lora else None
+        # compared only with the LoRa reading of this very transmission (same midnight)
+        if lora_rd and lora_rd.get("index_time") == midnight.isoformat(timespec="seconds") \
+                and lora_rd["index_l"] != index_l:
+            log.warning("Homerider-decoded index %s L does not match the LoRa index %s L "
+                        "(the record layout may differ on this meter)", index_l, lora_rd["index_l"])
         night = midnight + dt.timedelta(seconds=min(daily["night_time_s"], 86399))
-        # consumption of the day before yesterday, recovered from the 2-day total (family B has no LoRa history)
-        day_before_l = daily["consumption_2d_l"] - daily["yesterday_l"]
-        hr = {"index16": daily["index16"], "index_l": index_l,
-              "index_time": midnight.isoformat(timespec="seconds"),
-              "yesterday_l": daily["yesterday_l"], "day_before_l": day_before_l,
+        hr = {"index_l": index_l, "index_time": midnight.isoformat(timespec="seconds"),
+              "yesterday_l": daily["yesterday_l"],
+              # the day before yesterday, from the 2-day total
+              "day_before_l": daily["consumption_2d_l"] - daily["yesterday_l"],
               "consumption_2d_l": daily["consumption_2d_l"],
-              "temperature_c": round(daily["temperature_dc"] / 10, 1),
               "night_time": night.isoformat(timespec="seconds"),
               "received": when.isoformat(timespec="seconds")}
+        if "temperature_dc" in daily:                # held by other blocks, which may not have survived
+            hr["temperature_c"] = round(daily["temperature_dc"] / 10, 1)
+        if "temperature_history_dc" in daily:
+            hr["temperature_history_c"] = [round(t / 10, 1) for t in daily["temperature_history_dc"]]
         self.out.pub(f"{self.out.base}/homerider", hr)
         self.state["hr"] = hr                        # kept separate from the LoRa "reading" state
         self._save()
         if not has_lora:                             # family B: the Homerider frame IS the reading
-            if index_l is None:
-                log.info("Homerider index decoded (%s, low 16 bits) but no anchor yet: set "
-                         "INDEX_ANCHOR to your current reading in litres for the absolute index",
-                         daily["index16"])
-                return
-            self.out.pub(f"{self.out.base}/reading", {
-                "index_l": index_l, "index_time": hr["index_time"], "yesterday_l": daily["yesterday_l"],
-                "received": hr["received"], "counter": ref["h"]["counter"], "level": ref["level"],
-                "consumption_2d_l": daily["consumption_2d_l"], "temperature_c": hr["temperature_c"],
-                "night_time": hr["night_time"]})
+            self.out.pub(f"{self.out.base}/reading", dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
 
     def check(self, force=False):
         """Closes the current transmission after 20 s and updates the "module silent" alert."""

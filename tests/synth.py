@@ -19,16 +19,40 @@ INDEX_L = 123456                               # fictional reading at midnight
 YESTERDAY_L = 321                              # fictional consumption of the previous day
 CONSUMPTION_2D = 0x1A5                          # fictional 2-day consumption (yesterday + the day before)
 NIGHT_TIME_S = 9600                            # fictional daily event time, seconds after midnight
-TEMP_DC = 103                                  # fictional temperatures (0.1 degC): today / J-1 / J-2
-TEMP_PREV_DC = 108
-TEMP_PREV2_DC = 100
+TEMP_DC = 103                                  # fictional latest temperature (0.1 degC)
+TEMP_HISTORY_DC = (108, 100, 97)               # fictional older temperatures: 2, 3 and 4 readings back
 
 
 # --- Homerider (wM-Bus mode R2) ------------------------------------------------------------------
-def homerider_payload(counter=5, relayed=False, sender=None):
-    """234-byte payload with a plausible header and a "daily" block of 0-3 codes."""
+def application_record(counter=5, **reading):
+    """The 96 application bytes of a daily frame: a 4-byte lead-in, 40 zeros, then the very bytes
+    14..64 of the LoRa frame of the same transmission, then a trailer byte."""
+    return b"\x02\x6e\x01\x12" + bytes(40) + lora_payload(counter=counter, **reading)[14:65] + b"\x63"
+
+
+def interleave(app):
+    """Inverse of homerider.application: 96 application bytes -> the 192 coded bytes (blocks 3-14).
+
+    Each pair of blocks carries 16 application bytes as eight 16-bit words, one word per bit plane:
+    the word on the odd bytes, its 16 parity bits (homerider.parity) on the even bytes.
+    """
+    s = bytearray(192)
+    for i in range(6):
+        for plane in range(8):
+            word = app[16 * i + 14 - 2 * plane] | app[16 * i + 15 - 2 * plane] << 8
+            par = homerider.parity(word)
+            for k in range(8):
+                s[32 * i + 15 - 2 * k] |= ((word >> k) & 1) << plane
+                s[32 * i + 31 - 2 * k] |= ((word >> (8 + k)) & 1) << plane
+                s[32 * i + 14 - 2 * k] |= ((par >> k) & 1) << plane
+                s[32 * i + 30 - 2 * k] |= ((par >> (8 + k)) & 1) << plane
+    return bytes(s)
+
+
+def homerider_payload(counter=5, relayed=False, sender=None, **reading):
+    """234-byte payload: a plausible header, then the coded application record of a daily frame."""
     rng = np.random.default_rng(counter)
-    s = bytearray(rng.integers(0, 256, 234, dtype=np.uint8).tobytes())
+    s = bytearray(rng.integers(0, 256, 42, dtype=np.uint8).tobytes())
     a = METER
     s[0:4] = bytes([0xE9, 0x44, 0x53, 0x22])
     s[4:10] = sender or (REPEATER if relayed else METER)
@@ -39,46 +63,7 @@ def homerider_payload(counter=5, relayed=False, sender=None):
     s[23] = (counter << 4) | 0x08
     s[24] = 0x33
     s[26:28] = b"\xd5\xab"
-    s[170:194] = bytes(int(x) * 0x10 for x in rng.integers(0, 4, 24))     # nibbles 0-3: "daily" form
-    return bytes(s)
-
-
-# fictional daily figures, encoded through the proprietary bit-plane layout (see homerider.decode_daily)
-DAILY = {"index16": 0xBEEF, "yesterday_l": 777, "temperature_dc": 0x67,   # 10.3 °C
-         "consumption_2d_l": 0x5A3, "night_time_s": 0x1D2C}
-
-
-def encode_daily(payload, index16=DAILY["index16"], yesterday_l=DAILY["yesterday_l"],
-                 temperature_dc=DAILY["temperature_dc"], consumption_2d_l=DAILY["consumption_2d_l"],
-                 night_time_s=DAILY["night_time_s"]):
-    """Inverse of homerider.decode_daily: write the fictional figures bit by bit into a payload.
-
-    Each measurement is stored one bit per byte at a fixed bit position, across two runs of odd
-    offsets (bytes 153..139 and 169..155) plus the temperature bytes 185..175.
-    """
-    s = bytearray(payload)
-
-    def put(byte, plane, bit):
-        s[byte] = (s[byte] & ~(1 << plane)) | ((bit & 1) << plane)
-
-    for k in range(8):                                   # index: low 8 bits on run 1, high 8 on run 2
-        put(153 - 2 * k, 5, index16 >> k)
-        put(169 - 2 * k, 5, index16 >> (8 + k))
-    for k in range(8):                                   # yesterday: 8 bits on run 2, +2 bits on bytes 144/142
-        put(169 - 2 * k, 3, yesterday_l >> k)
-    put(144, 2, yesterday_l >> 8)
-    put(142, 2, yesterday_l >> 9)
-    for k in range(6):                                   # temperature: 6 bits (bit 6 / 0x40 is implicit)
-        put(185 - 2 * k, 5, temperature_dc >> k)
-    for k in range(8):                                   # 2-day consumption: 8 bits + 3 high bits (bit plane 1)
-        put(153 - 2 * k, 1, consumption_2d_l >> k)
-    for k in range(3):
-        put(169 - 2 * k, 1, consumption_2d_l >> (8 + k))
-    for k in range(8):                                   # night time: 8 bits + 6 high bits
-        put(153 - 2 * k, 0, night_time_s >> k)
-    for k in range(6):
-        put(169 - 2 * k, 0, night_time_s >> (8 + k))
-    return bytes(s)
+    return bytes(s) + interleave(application_record(counter, **reading))
 
 
 def homerider_raw(payload):
@@ -125,7 +110,8 @@ def lora_payload(index_l=INDEX_L, yesterday_l=YESTERDAY_L, hour=8, counter=5, me
     p[27:30] = yesterday_l.to_bytes(3, "little")
     p[30:32] = CONSUMPTION_2D.to_bytes(2, "little")
     p[32:34] = NIGHT_TIME_S.to_bytes(2, "little")
-    p[38], p[39], p[40] = TEMP_DC, TEMP_PREV_DC, TEMP_PREV2_DC    # temperature today / J-1 / J-2
+    p[38:41] = bytes(TEMP_HISTORY_DC)              # the older temperatures
+    p[56] = TEMP_DC                                # the latest one
     return bytes(p)
 
 
