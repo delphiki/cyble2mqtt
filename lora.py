@@ -188,7 +188,7 @@ def decode(iq_u8, centre_hz, rate):
     return (res[0], res[1], best[1]) if res else None
 
 
-MONTHLY = 0x0C     # record type, low nibble of byte 14 (0x0A on the author's daily records)
+DAILY, MONTHLY = 0x0A, 0x0C     # record type, low nibble of byte 14
 
 
 def read_record(p):
@@ -202,8 +202,9 @@ def read_record(p):
     temperature_dc (byte 56) is the latest temperature, in 0.1 degC; bytes 38, 39 and 40 repeat it
     2, 3 and 4 readings later (temperature_history_dc), so they lag two days behind byte 56.
     """
-    # another record type lacks these fields (a monthly one may hold 04 20 here by chance)
-    if p[14] & 0x0F == MONTHLY or p[20:22] != b"\x04\x20":
+    # Byte 20 is 04 on every daily record seen; byte 21 is a flag (00 on some modules, 20 on others),
+    # not a constant. Another record type may hold these values by chance, hence the type check.
+    if p[14] & 0x0F != DAILY or p[20] != 0x04 or p[21] & ~0x20:
         return None
     return {
         "counter": p[14] >> 4,
@@ -226,8 +227,8 @@ def read_monthly_record(p):
     values holds 31 twelve-bit numbers, one per day, packed as little-endian nibbles right after the
     month number (low nibble of byte 15). A day's consumption in litres is its value plus offset_l;
     a day the month does not have is 0. Checked to the litre on two months of the author's meter.
-    Why there is an offset is not established: it was 0 for a month whose quietest day used 0 L and
-    105 for a month whose quietest day used 106 L, and bytes 62-64 held twice that figure.
+    The offset is the month's smallest daily consumption less one (0 when that day used nothing), so
+    the smallest stored value is 1; bytes 62-64 hold twice that figure. Seen on three modules.
     """
     if p[14] & 0x0F != MONTHLY or not 1 <= p[15] & 0x0F <= 12:
         return None

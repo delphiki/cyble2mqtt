@@ -156,7 +156,7 @@ class Output:
                      "icon": "mdi:radio-tower"})
         self._entity("binary_sensor", "silent", {"name": "Module silent", "state_topic": f"{self.base}/silent",
                      "device_class": "problem", "payload_on": "ON", "payload_off": "OFF"})
-        rd = f"{self.base}/reading"                  # reading at midnight: LoRa on family A, Homerider on family B
+        rd = f"{self.base}/reading"                  # family A: reading at midnight; family B: at the transmission
         self._entity("sensor", "index", {"name": "Index", "state_topic": rd,
                      "value_template": "{{ value_json.index_l }}", "unit_of_measurement": "L",
                      "device_class": "water", "state_class": "total_increasing", "icon": "mdi:water"})
@@ -520,6 +520,8 @@ class Decoder:
             self._homerider_reading(info["daily"], e["t0"], ref, has_lora)
         if info["monthly"]:
             self._monthly(info["monthly"], e["t0"])
+        if info["family_b"]:
+            self._family_b_reading(info["family_b"], e["t0"], ref, has_lora)
         self.check(force=True)
 
     def _monthly(self, record, t0):
@@ -542,9 +544,9 @@ class Decoder:
     def _homerider_reading(self, daily, t0, ref, has_lora):
         """Publish the figures decoded from the Homerider frame itself (see homerider.application).
 
-        The frame carries the same record as the LoRa frame, absolute index included. On a family-B
-        meter (no LoRa frame) it is the only source of the reading and drives the Index and
-        Consumption sensors; on family A it is a live cross-check of the LoRa reading.
+        On a module that sends a LoRa frame, the Homerider frame carries the same record, absolute
+        index included: a live cross-check of the LoRa reading, and the reading itself if the LoRa
+        frame was never received. (Modules without LoRa carry another record: _family_b_reading.)
         """
         when = dt.datetime.fromtimestamp(t0).astimezone()
         midnight = when.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -570,7 +572,30 @@ class Decoder:
         self.out.pub(f"{self.out.base}/homerider", hr)
         self.state["hr"] = hr                        # kept separate from the LoRa "reading" state
         self._save()
-        if not has_lora:                             # family B: the Homerider frame IS the reading
+        if not has_lora:                             # no LoRa reading yet: this one stands in
+            self.out.pub(f"{self.out.base}/reading", dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
+
+    def _family_b_reading(self, rec, t0, ref, has_lora):
+        """Publish the record of a module that sends no LoRa frame (see homerider.read_family_b).
+
+        Its index is the one at the moment of transmission, so index_time is the reception time and
+        not a midnight. The midnights are those of the module's own clock; they are dated here from
+        the reception day.
+        """
+        when = dt.datetime.fromtimestamp(t0).astimezone()
+        midnight = when.replace(hour=0, minute=0, second=0, microsecond=0)
+        hr = {"index_l": rec["index_l"], "index_time": when.isoformat(timespec="seconds"),
+              "index_midnight_l": rec["index_midnight_l"],
+              "index_midnight_time": (midnight - dt.timedelta(days=1)).isoformat(timespec="seconds"),
+              "day_before_l": rec["day_before_l"],
+              "received": when.isoformat(timespec="seconds")}
+        for key in ("today_l", "yesterday_l", "history_l"):      # variant 4 only
+            if key in rec:
+                hr[key] = rec[key]
+        self.out.pub(f"{self.out.base}/homerider", hr)
+        self.state["hr"] = hr
+        self._save()
+        if not has_lora:                             # no LoRa frame: this is the reading
             self.out.pub(f"{self.out.base}/reading", dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
 
     def check(self, force=False):

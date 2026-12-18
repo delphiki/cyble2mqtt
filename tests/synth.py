@@ -50,8 +50,32 @@ def interleave(app):
     return bytes(s)
 
 
-def homerider_payload(counter=5, relayed=False, sender=None, lora_frame=None, **reading):
-    """234-byte payload: a plausible header, then the coded application record (daily unless given)."""
+def family_b_application(variant=0, index_l=2563848, since_1d_l=499, since_2d_l=785, today_l=229,
+                         history_l=(207, 185, 501)):
+    """The 96 application bytes of a module that sends no LoRa frame: the index when it transmits,
+    what was used since the last two midnights and, on variant 4 only, since this morning's midnight
+    and on the three days before those."""
+    app = bytearray(96)
+    app[0:7] = bytes([0x08, 0, 0, variant, 0x20, 0x63, 0xfd])
+    app[7:11] = index_l.to_bytes(4, "little")
+    app[13:16] = since_1d_l.to_bytes(3, "little")
+    app[16:19] = since_1d_l.to_bytes(3, "little")
+    app[19:22] = since_2d_l.to_bytes(3, "little")
+    if variant == 4:
+        app[28] = 14
+        app[29:32] = today_l.to_bytes(3, "little")
+        for i, v in enumerate(history_l):
+            app[32 + 3 * i:35 + 3 * i] = v.to_bytes(3, "little")
+    else:
+        app[28:32] = (300).to_bytes(4, "little")
+        app[34:56] = bytes(range(0x80, 0x96))
+    app[95] = 0x63
+    return bytes(app)
+
+
+def homerider_payload(counter=5, relayed=False, sender=None, lora_frame=None, application=None, **reading):
+    """234-byte payload: a plausible header, then the coded application record (daily unless given).
+    With application= (see family_b_application) the header carries the family-B markers."""
     rng = np.random.default_rng(counter)
     s = bytearray(rng.integers(0, 256, 42, dtype=np.uint8).tobytes())
     a = METER
@@ -61,10 +85,10 @@ def homerider_payload(counter=5, relayed=False, sender=None, lora_frame=None, **
     s[12:20] = bytes([a[0], 0x22, a[2], a[1], a[4], a[3], 0x40, a[5]])   # address copy, reordered
     s[20] = 0x00
     s[21] = 0x89 if relayed else 0x88
-    s[23] = (counter << 4) | 0x08
-    s[24] = 0x33
+    s[23] = (counter << 4) | (0x06 if application else 0x08)
+    s[24] = 0x03 if application else 0x33
     s[26:28] = b"\xd5\xab"
-    return bytes(s) + interleave(application_record(counter, lora_frame, **reading))
+    return bytes(s) + interleave(application or application_record(counter, lora_frame, **reading))
 
 
 def homerider_raw(payload):
