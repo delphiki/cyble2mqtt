@@ -148,13 +148,14 @@ A **"Water meter"** device with:
 |---|---|
 | **Index** | meter reading at midnight, in litres (`total_increasing`, usable in the Energy dashboard — but for consumption to land on the right day see [Correct dates in the Energy dashboard](#correct-dates-in-the-energy-dashboard-optional)) |
 | **Consumption yesterday** | litres used the previous day |
+| **Consumption last month** | litres used over the previous calendar month, from the monthly frame; attributes: `month`, `daily_l` (litres of each day), `offset_l`, `received` |
 | **Index date** | the midnight the index refers to |
 | **Meter mode** | `LoRa (clear)` or `Homerider (decoded)` — how the reading is obtained (see below). Attributes: `family` (A/B), `has_lora` |
 | **Last transmission** | time of the last transmission received (the module transmits every 12 h) |
 | **Signal** | level of the direct frame, in dB above the noise floor |
 | **Radio path** | `direct`, `relay` or `direct + relay` |
 | **Transmission counter** | counter that goes up by 1 at each transmission (0–15) |
-| **Frame type** | `daily`, `other` or `damaged`; attributes: raw frames in hex and per-block CRC status |
+| **Frame type** | `daily`, `monthly`, `other` or `damaged`; attributes: raw frames in hex and per-block CRC status |
 | **Module silent** | a *problem* alert when nothing is received for `SILENCE_MAX_H` hours |
 | **Temperature** | latest water temperature in °C (diagnostic) |
 | **Consumption (last 2 days)** | litres used over the last two days (= index[J] − index[J−2]) (diagnostic) |
@@ -168,6 +169,11 @@ payload. (The entity ids keep the historical `guess_` prefix so Home Assistant h
 the rename.) One more diagnostic, **Index (Homerider)**, is decoded straight from the Homerider frame and
 disabled by default — on a family-A meter it is a live cross-check of **Index** against LoRa; on a family-B
 meter **Index** itself comes from it.
+
+**The monthly frame.** On the 3rd of each month, then every 4 days, the module sends another frame: the
+consumption of **each day of the previous month**. cyble2mqtt publishes it on `cyble2mqtt/<address>/monthly`
+(`month`, `daily_l`, `total_l`) and as **Consumption last month**. It is the module's own record, so it also
+fills the days the radio was not listening in the [Energy dashboard statistics](#correct-dates-in-the-energy-dashboard-optional).
 
 ---
 
@@ -200,6 +206,10 @@ docker compose exec cyble2mqtt python3 hastats.py --backfill
 docker compose exec cyble2mqtt python3 hastats.py --backfill --dry-run   # preview, sends nothing
 docker compose exec cyble2mqtt python3 hastats.py --backfill --reset     # wipe the statistic first, then re-import
 ```
+
+The **monthly frame** extends that history: once one has been received, each day of the month it describes
+is added too, counted back from the nearest reading — so the days before cyble2mqtt was installed, or a day
+the radio missed, get their bar. Readings always win, and a monthly frame that disagrees with them is ignored.
 
 Rows are matched by timestamp, so the backfill and the twice-daily live push are both safe to repeat. Each
 day's consumption is dated on the day it was actually used (the reading, taken at midnight, is the total at the
@@ -250,7 +260,7 @@ it says `Homerider (decoded)`, see [Encrypted meters (family B)](#encrypted-mete
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MQTT_PREFIX` | `cyble2mqtt` | topic root: `cyble2mqtt/<address>/reading`, `/homerider`, `/state`, `/frame`, `/silent`, `/availability` |
+| `MQTT_PREFIX` | `cyble2mqtt` | topic root: `cyble2mqtt/<address>/reading`, `/homerider`, `/monthly`, `/state`, `/frame`, `/silent`, `/availability` |
 | `DISCOVERY_PREFIX` | `homeassistant` | Home Assistant discovery prefix |
 | `SILENCE_MAX_H` | `13` | hours of silence before the "Module silent" alert |
 | `SAVE_IQ` | `0` | `1`: also keep the raw IQ of each frame from the module in `/data/iq/` (grows fast) |
@@ -376,10 +386,26 @@ each reproducible from `frames.jsonl`:
 So the Homerider payload is **not a cipher at all** — it is an interleaved, parity-protected copy of the
 record, and it is now fully read.
 
-Still not understood: bytes 16, 18, 47–49, 52, 54, 55 and 59–63 of the record (they vary from day to day but
-match nothing known), the content of the two rarer frame types (one sent every 4 days with a constant
-content, one seen once), and the polynomials of a few checksum bytes (record byte 15, header bytes 22, 25 and
-38–41).
+- **A second record type lists each day of the previous month.** The low nibble of record byte 14 is the
+  record type: `A` for the daily record, `C` for a monthly one (`lora.read_monthly_record()`), sent on the
+  3rd and then every 4 days, over LoRa and Homerider alike:
+
+  | Record bytes | Content |
+  |---|---|
+  | 14 | counter (high nibble), record type `C` (low nibble) |
+  | 15, low nibble | month number (1–12) |
+  | 15 high nibble – 61 | 31 twelve-bit values, little-endian nibbles: one per day of the month, 0 for a day it does not have |
+  | 62–64 | twice the offset (see below) |
+
+  A day's consumption is its value **plus an offset**. Checked to the litre against the utility's figures on
+  the two months captured: October with no offset (29/29 intervals, and the same monthly total), November
+  with an offset of 105 L on each of its 30 days (30/30). Why there is an offset is **not established**: the
+  quietest day used 0 L in October and 106 L in November, so it may be that minimum less one. Two months
+  cannot prove the rule.
+
+Still not understood: bytes 16, 18, 47–49, 52, 54, 55 and 59–63 of the daily record (they vary from day to
+day but match nothing known), the content of a third record type (`B`, seen once), and the polynomials of a
+few checksum bytes (daily record byte 15, header bytes 22, 25 and 38–41).
 
 ### What that means for a no-LoRa meter
 

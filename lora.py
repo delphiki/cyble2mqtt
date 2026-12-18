@@ -11,6 +11,7 @@ Payload: 65 bytes, not encrypted. Fields checked against the utility's published
   26    hour of the transmission (8 or 20)
   27-29 consumption of the previous day, litres, little-endian
 """
+import calendar
 import struct
 
 import numpy as np
@@ -187,6 +188,9 @@ def decode(iq_u8, centre_hz, rate):
     return (res[0], res[1], best[1]) if res else None
 
 
+MONTHLY = 0x0C     # record type, low nibble of byte 14 (0x0A on the author's daily records)
+
+
 def read_record(p):
     """Fields of the daily application record, or None if this is another record type.
 
@@ -198,7 +202,8 @@ def read_record(p):
     temperature_dc (byte 56) is the latest temperature, in 0.1 degC; bytes 38, 39 and 40 repeat it
     2, 3 and 4 readings later (temperature_history_dc), so they lag two days behind byte 56.
     """
-    if p[20:22] != b"\x04\x20":                    # another, rarer record type lacks these fields
+    # another record type lacks these fields (a monthly one may hold 04 20 here by chance)
+    if p[14] & 0x0F == MONTHLY or p[20:22] != b"\x04\x20":
         return None
     return {
         "counter": p[14] >> 4,
@@ -212,9 +217,54 @@ def read_record(p):
     }
 
 
+def read_monthly_record(p):
+    """Fields of the monthly application record, or None if this is another record type.
+
+    The module sends it on the 3rd of each month, then every 4 days: the consumption of each day
+    of the previous month. p is indexed like the LoRa frame (bytes 14..64 are read).
+
+    values holds 31 twelve-bit numbers, one per day, packed as little-endian nibbles right after the
+    month number (low nibble of byte 15). A day's consumption in litres is its value plus offset_l;
+    a day the month does not have is 0. Checked to the litre on two months of the author's meter.
+    Why there is an offset is not established: it was 0 for a month whose quietest day used 0 L and
+    105 for a month whose quietest day used 106 L, and bytes 62-64 held twice that figure.
+    """
+    if p[14] & 0x0F != MONTHLY or not 1 <= p[15] & 0x0F <= 12:
+        return None
+    nibbles = [n for b in p[15:62] for n in (b & 0x0F, b >> 4)][1:]
+    return {
+        "counter": p[14] >> 4,
+        "month": p[15] & 0x0F,
+        "offset_l": int.from_bytes(p[62:65], "little") >> 1,
+        "values": [nibbles[i] | nibbles[i + 1] << 4 | nibbles[i + 2] << 8 for i in range(0, 93, 3)],
+    }
+
+
+def month_table(record, received):
+    """The consumption of each day of the month a monthly record describes.
+
+    received is the date the frame was heard: it gives the year, which the frame does not carry.
+    """
+    year = received.year - (record["month"] > received.month)
+    days = calendar.monthrange(year, record["month"])[1]
+    daily = [v + record["offset_l"] for v in record["values"][:days]]
+    return {"month": f"{year}-{record['month']:02d}", "daily_l": daily, "total_l": sum(daily),
+            "offset_l": record["offset_l"]}
+
+
+def _is_module_frame(p):
+    return len(p) == 65 and p[1:3] == b"\x53\x22" and p[0] == 0x0E
+
+
+def read_monthly(p):
+    """Monthly consumption fields of a Homerider LoRa payload, or None if it is not that frame type."""
+    record = read_monthly_record(p) if _is_module_frame(p) else None
+    return record and {"meter": p[3:9].hex(), **record}
+
+
 def read_reading(p):
     """Meter reading fields of a Homerider LoRa payload, or None if it is not that frame type."""
-    if len(p) != 65 or p[1:3] != b"\x53\x22" or p[0] != 0x0E:
+    if not _is_module_frame(p):
         return None
     record = read_record(p)
     return record and {"meter": p[3:9].hex(), **record}

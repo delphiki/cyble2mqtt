@@ -379,6 +379,14 @@ def decode_daily(s):
     return lora.read_record(bytes(14) + app[RECORD_OFFSET + 14:RECORD_OFFSET + 65])
 
 
+def decode_monthly(s):
+    """The monthly record of a Homerider payload: the fields of lora.read_monthly_record(), or None."""
+    app = application(s)
+    if app is None:
+        return None
+    return lora.read_monthly_record(bytes(14) + app[RECORD_OFFSET + 14:RECORD_OFFSET + 65])
+
+
 # which pair of blocks (0-5) each piece of the daily record comes from: LoRa bytes 18-33, 34-49, 50-65
 _READING_PAIR, _HISTORY_PAIR, _LATEST_PAIR, _COUNTER_PAIR = 3, 4, 5, 2
 _FAMILY_BYTES = (23, 24)
@@ -399,10 +407,11 @@ def decode_from_copies(copies):
     copies: an iterable of (payload, block_status) for the direct frame and/or its relayed copy.
     Returns None if there is no copy, otherwise a dict:
         payload, status : the block-combined frame (see merge)
-        frame_type      : from the merged frame, or 'damaged' while a block is still wrong
+        frame_type      : 'daily', 'monthly' or 'other', or 'damaged' while a block is still wrong
         family          : 'A'/'B' if the family markers survived, else None
         daily           : decode_daily() if the blocks holding the reading survived, else None;
                           the fields held by other blocks are left out if those did not survive
+        monthly         : decode_monthly() if all the blocks of the record survived, else None
     The reading decodes as soon as its own blocks are intact, even if an unrelated block is not.
     """
     merged = merge(copies)
@@ -415,10 +424,18 @@ def decode_from_copies(copies):
                           ("temperature_dc", _LATEST_PAIR)):
             if not _pair_ok(p, s, pair):
                 del daily[key]
+    # the monthly record fills LoRa bytes 14-64: every pair of blocks from the counter's to the last
+    whole = len(p) >= APPLICATION_START + 192 and all(_pair_ok(p, s, pair) for pair in range(_COUNTER_PAIR, 6))
+    monthly = decode_monthly(p) if whole else None
+    if s.count("x"):
+        ftype = "damaged"
+    else:
+        ftype = "monthly" if monthly else frame_type(p)
     return {
         "payload": p,
         "status": s,
-        "frame_type": frame_type(p) if s.count("x") == 0 else "damaged",
+        "frame_type": ftype,
         "family": family(p) if blocks_ok(s, *_FAMILY_BYTES) else None,
         "daily": daily,
+        "monthly": monthly,
     }

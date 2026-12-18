@@ -163,6 +163,33 @@ class HomeriderCombine(unittest.TestCase):
         self.assertEqual(info["daily"], homerider.decode_daily(good))
 
 
+class HomeriderMonthly(unittest.TestCase):
+    """The monthly frame travels in the same container as the daily one."""
+
+    def setUp(self):
+        self.lora_frame = synth.lora_monthly_payload(month=11, offset_l=105, counter=8)
+        self.p = synth.homerider_payload(lora_frame=self.lora_frame)
+        self.expected = lora.read_monthly(self.lora_frame)
+        del self.expected["meter"]
+
+    def test_monthly_record_is_decoded(self):
+        info = homerider.decode_from_copies([(self.p, "v" * 15)])
+        self.assertEqual(info["monthly"], self.expected)
+        self.assertIsNone(info["daily"])
+        self.assertEqual(info["frame_type"], "monthly")
+
+    def test_daily_frame_has_no_monthly_record(self):
+        info = homerider.decode_from_copies([(synth.homerider_payload(), "v" * 15)])
+        self.assertIsNone(info["monthly"])
+        self.assertEqual(info["frame_type"], "daily")
+
+    def test_no_monthly_record_when_one_of_its_blocks_is_lost(self):
+        bad = bytearray(self.p)
+        bad[42 + 32 * 4 + 5] ^= 0x20                             # a data bit of the 5th pair: days 13 to 23
+        info = homerider.decode_from_copies([(bytes(bad), "v" * 11 + "x" + "v" * 3)])
+        self.assertIsNone(info["monthly"])
+
+
 class HomeriderRadio(unittest.TestCase):
     def test_direct_frame(self):
         raw = synth.homerider_raw(synth.homerider_payload())
@@ -211,6 +238,38 @@ class LoRaFrame(unittest.TestCase):
         p = bytearray(synth.lora_payload())
         p[20:22] = b"\x1e\xc7"
         self.assertIsNone(lora.read_reading(bytes(p)))
+
+    def test_monthly_frame_lists_each_day_of_a_month(self):
+        rec = lora.read_monthly(synth.lora_monthly_payload(month=11, offset_l=105, counter=8))
+        self.assertEqual(rec, {"meter": synth.METER.hex(), "counter": 8, "month": 11, "offset_l": 105,
+                               "values": [v - 105 for v in synth.MONTH_DAILY_L] + [0]})
+
+    def test_monthly_and_daily_frames_are_told_apart(self):
+        self.assertIsNone(lora.read_monthly(synth.lora_payload()))
+        monthly = bytearray(synth.lora_monthly_payload())
+        monthly[20:22] = b"\x04\x20"                # data bytes that happen to look like the daily marker
+        self.assertIsNone(lora.read_reading(bytes(monthly)))
+
+    def test_monthly_frame_with_an_impossible_month_is_rejected(self):
+        self.assertIsNone(lora.read_monthly(synth.lora_monthly_payload(month=13)))
+
+    def test_month_table_adds_the_offset_and_drops_missing_days(self):
+        import datetime as dt
+        rec = lora.read_monthly(synth.lora_monthly_payload(month=11, offset_l=105))
+        table = lora.month_table(rec, dt.date(2026, 12, 3))
+        self.assertEqual(table, {"month": "2026-11", "daily_l": synth.MONTH_DAILY_L,
+                                 "total_l": sum(synth.MONTH_DAILY_L), "offset_l": 105})
+
+    def test_month_table_keeps_days_without_consumption(self):
+        import datetime as dt
+        days = [500] * 22 + [0, 1] + [300] * 7                  # a 31-day month, with nobody home on two days
+        rec = lora.read_monthly(synth.lora_monthly_payload(month=10, daily_l=days, offset_l=0))
+        self.assertEqual(lora.month_table(rec, dt.date(2026, 11, 27))["daily_l"], days)
+
+    def test_month_table_of_december_received_in_january(self):
+        import datetime as dt
+        rec = lora.read_monthly(synth.lora_monthly_payload(month=12, daily_l=[400] * 31, offset_l=0))
+        self.assertEqual(lora.month_table(rec, dt.date(2027, 1, 3))["month"], "2026-12")
 
     def test_symbols_round_trip(self):
         p = synth.lora_payload()
@@ -281,6 +340,29 @@ class EndToEnd(unittest.TestCase):
             # the Homerider frame alone yields the same absolute index as LoRa
             self.assertNotIn("does not match", log)
             self.assertIn('/homerider {"index_l": %d,' % synth.INDEX_L, log)
+
+
+    def test_replay_of_a_monthly_frame(self):
+        frame = synth.lora_monthly_payload(month=12, daily_l=[400 + d for d in range(31)], offset_l=399)
+        parts = [synth.noise_cu8(1.5, seed=20),
+                 synth.fsk_iq(synth.homerider_raw(synth.homerider_payload(lora_frame=frame)), 4800, 90e3, 5e3, seed=21),
+                 synth.noise_cu8(1.5, seed=22)]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "replay.cu8")
+            np.concatenate(parts).tofile(path)
+            env = dict(os.environ, METER="5322 12.34.56.78.9A.BC", INPUT=path, INPUT_START="2027-01-03T11:12:00",
+                       DATA_DIR=os.path.join(d, "data"), MQTT_HOST="", TZ="Europe/Paris", DECODE_WORKERS="1")
+            out = subprocess.run([sys.executable, APP], env=env, capture_output=True, text=True, timeout=int(os.environ.get("TEST_TIMEOUT", 600)))
+            log = out.stdout + out.stderr
+            self.assertEqual(out.returncode, 0, log)
+            with open(os.path.join(d, "data", "state.json")) as fh:
+                state = json.load(fh)
+            self.assertEqual(state["published"]["frame_type"], "monthly")
+            self.assertEqual(state["monthly"]["month"], "2026-12")
+            self.assertEqual(state["monthly"]["daily_l"], [400 + d for d in range(31)])
+            self.assertEqual(state["monthly"]["total_l"], sum(400 + d for d in range(31)))
+            self.assertIn(" MQTT cyble2mqtt/123456789abc/monthly ", log)
+            self.assertNotIn("/reading ", log)                   # a monthly frame is not a reading
 
 
 if __name__ == "__main__":
