@@ -9,9 +9,10 @@ cheap RTL-SDR dongle, and publish your water index and daily consumption to **MQ
 No cloud, no utility account, no key: the reading is picked straight off the air and matches the utility's
 published figures **to the litre**.
 
-> **Will it work with my meter?** Only if your module broadcasts its reading in clear (a LoRa frame — most
-> French Eau du Grand Lyon / Birdz meters do). Some modules keep it encrypted; cyble2mqtt will still show
-> that your meter is alive, but it can't read the index. See [Is my meter supported?](#is-my-meter-supported)
+> **Will it work with my meter?** Yes if your module also broadcasts its reading over LoRa (family A): that
+> is fully supported and verified to the litre. Modules that only send the Homerider frame (family B) are
+> decoded too, but that path is **experimental** — not yet confirmed on such a meter. See
+> [Is my meter supported?](#is-my-meter-supported)
 
 ---
 
@@ -37,13 +38,19 @@ published figures **to the litre**.
 Your module transmits twice a day (around 08:55 and 20:55). Each time, it sends:
 
 - a **LoRa frame** (~24–40 s before the main one) that is **not encrypted** — it carries the **index at
-  midnight** and **yesterday's consumption**, in litres. This is what cyble2mqtt reads for your meter.
-- a **Homerider / wM-Bus frame** in a proprietary format, used for diagnostics (signal, counter, radio
-  path) and to tell meter *families* apart. It is **not** encrypted: it carries the same reading, bit-plane
-  interleaved, now reverse-engineered (see [Encrypted meters (family B)](#encrypted-meters-family-b)).
-  cyble2mqtt reads the LoRa frame for the index today; the Homerider decoder opens the door to no-LoRa meters.
+  midnight** and **yesterday's consumption**, in litres. Only family-A modules send it; when it is there,
+  it is the reading cyble2mqtt publishes.
+- a **Homerider / wM-Bus frame** in a proprietary format. It is **not** encrypted either: it carries the very
+  same record, interleaved bit by bit and protected by parity (see
+  [Encrypted meters (family B)](#encrypted-meters-family-b)). cyble2mqtt decodes it on every transmission: it
+  gives the signal, counter and radio path, cross-checks the LoRa reading, and is the reading itself on a
+  module that sends no LoRa frame.
 
-A nearby Homerider repeater relays the frame ~4 s later; cyble2mqtt keeps the cleanest copy.
+A nearby Homerider repeater relays the frame ~4 s later; cyble2mqtt combines both copies block by block, so a
+block one copy lost to a bit error is taken from the other.
+
+A few times a month the module sends a **monthly frame** instead: the consumption of each day of the
+previous month (see [What shows up in Home Assistant](#what-shows-up-in-home-assistant)).
 
 ---
 
@@ -197,6 +204,9 @@ HA_TOKEN=eyJhbGciOi...
 A statistic `cyble2mqtt:<address>_water` appears; add it to the Energy dashboard (**Settings → Dashboards
 → Energy → Water consumption**) instead of the Index sensor. Consumption then lands on the right day.
 
+These statistics are built from the LoRa readings, so they need a family-A module; a family-B meter keeps
+the plain Index sensor.
+
 This is entirely opt-in: leave `HA_URL`/`HA_TOKEN` unset and nothing changes — no statistics are written,
 no connection to Home Assistant is made, and the Index sensor keeps working exactly as before.
 
@@ -325,8 +335,10 @@ Published images are built in CI by the **Release and publish** workflow (`.gith
 Run it by hand from the repository's **Actions** tab (*Run workflow*). It picks the version bump **automatically**
 from the commits since the last release (Conventional Commits: `feat!:`/`BREAKING CHANGE` → major, `feat:` →
 minor, otherwise patch) — or you can force `patch`/`minor`/`major`. It then, in one go: runs the tests,
-increments `VERSION` in `cyble2mqtt.py`, commits and tags the release (`vX.Y.Z`), and builds and pushes the
-multi-arch image to Docker Hub as `:X.Y.Z` **and** `:latest`.
+increments `VERSION` in `cyble2mqtt.py` and the version of the Home Assistant add-on, adds the release's
+commits at the top of `ha-app/CHANGELOG.md` (what Home Assistant shows when it offers the update), commits and
+tags the release (`vX.Y.Z`), builds and pushes the multi-arch image to Docker Hub as `:X.Y.Z` **and**
+`:latest`, and creates the GitHub release with the same notes.
 
 It needs two repository secrets, `DOCKER_USERNAME` and `DOCKER_TOKEN` (a Docker Hub access token). A
 version already on Docker Hub is **never overwritten**. The commit is pushed to the default branch, so if that
@@ -352,7 +364,7 @@ python3 tools/analyze_encryption.py /data/frames.jsonl readings.json # + known-p
 ### What a deep analysis of the author's own Homerider frames found
 
 The author's meter is family A, so its reading is in the LoRa frame — but its Homerider frame was analysed in
-full (Dec 2026, restricted to its own address) to see whether anything useful hides there. Three results,
+full (Dec 2026, restricted to its own address) to see whether anything useful hides there. The results,
 each reproducible from `frames.jsonl`:
 
 - **It is not AES-encrypted.** `wmbusmeters --analyze` reads the transport header as `not-encrypted`, and the
@@ -385,9 +397,6 @@ each reproducible from `frames.jsonl`:
   frame captured (1776/1776, the rarer frame types included). cyble2mqtt uses it to *check* a block whose CRC
   bytes were cut off; it does not yet use it to *correct* errors.
 
-So the Homerider payload is **not a cipher at all** — it is an interleaved, parity-protected copy of the
-record, and it is now fully read.
-
 - **A second record type lists each day of the previous month.** The low nibble of record byte 14 is the
   record type: `A` for the daily record, `C` for a monthly one (`lora.read_monthly_record()`), sent on the
   3rd and then every 4 days, over LoRa and Homerider alike:
@@ -404,6 +413,9 @@ record, and it is now fully read.
   with an offset of 105 L on each of its 30 days (30/30). Why there is an offset is **not established**: the
   quietest day used 0 L in October and 106 L in November, so it may be that minimum less one. Two months
   cannot prove the rule.
+
+So the Homerider payload is **not a cipher at all** — it is an interleaved, parity-protected copy of the
+record, and its daily and monthly records are read.
 
 Still not understood: bytes 16, 18, 47–49, 52, 54, 55 and 59–63 of the daily record (they vary from day to
 day but match nothing known), the content of a third record type (`B`, seen once), and the polynomials of a

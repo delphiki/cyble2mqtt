@@ -30,5 +30,8 @@ first). Full documentation: <https://github.com/delphiki/cyble2mqtt>.
 | `ha_unit` | Unit of that statistic (`L` or `m³`). |
 | `ha_spread` | Spread a day's consumption evenly over its 24 hours instead of one block at 00:00. |
 
+A few times a month the module also sends the consumption of each day of the previous month: it shows up as
+**Consumption last month** and fills the days the radio missed in that statistic.
+
 The statistic appears as `cyble2mqtt:<address>_water`; add it in **Settings → Dashboards → Energy → Water
 consumption**. See the project README for how it works and how to backfill history.
