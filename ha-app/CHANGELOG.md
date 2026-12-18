@@ -1,0 +1,64 @@
+## 0.7.0
+
+- read the whole Homerider record, absolute index included
+- decode the 2-day consumption and the temperature history
+
+## 0.6.0
+
+- combine the direct and relayed frame copies to recover weak readings
+
+## 0.5.1
+
+- correct the Homerider sensors after the decode breakthrough
+
+## 0.5.0
+
+- decode the Homerider daily record and read family-B meters
+
+## 0.4.0
+
+- add My Home Assistant one-click button to install the add-on repository
+- generate release notes from commits, grouped by type
+- create a GitHub release with auto-generated notes
+- add a table of contents to the README
+- HA add-on writes statistics via the Supervisor, no token
+- installable Home Assistant add-on
+- install from the Docker Hub image instead of building
+
+## 0.3.1
+
+- anchor HA stats sum to zero on the first reading
+- log the number of pushed statistics rows, not readings
+
+## 0.3.0
+
+- optional HA_SPREAD to spread daily consumption over 24 hours
+
+## 0.2.1
+
+- date each day's consumption on the right day in HA stats
+
+## 0.2.0
+
+- use DOCKER_USERNAME/DOCKER_TOKEN secrets
+- derive the version bump from the commits
+- single manual release workflow (bump, build, push)
+- tag-driven versioning with overwrite guard
+- manual workflow to publish the Docker image
+- ship hastats.py in the Docker image
+- sync README with the HA statistics option
+- correct Energy-dashboard dates with HA statistics
+- optional dated-index push to Home Assistant statistics
+- Home Assistant statistics module (dated index push)
+- rewrite README with install and configuration guide
+- i18n: rename tools dir and translate encryption analysis tool to English
+- meter mode sensor (family A/B detection)
+- project README
+- Home Assistant add-on skeleton
+- family-B encryption analysis tool
+- multi-arch Docker image and compose setup
+- synthetic Homerider and LoRa frame suite
+- MQTT bridge with Home Assistant discovery
+- LoRa frame decoder (reading broadcast in clear)
+- Homerider wM-Bus R2 frame decoder
+
