@@ -426,12 +426,18 @@ class Decoder:
         old = self.state.get("reading")
         if old and rd["index_l"] < old["index_l"]:
             log.warning("reading went down (%s -> %s L): published anyway", old["index_l"], rd["index_l"])
-        self.out.pub(f"{self.out.base}/reading", reading)
-        self.state["reading"] = reading
+        self.state["reading"] = reading                  # the LoRa one: tells a LoRa module apart
         self.state["last"] = max(self.state.get("last") or 0, s["t0"])
-        self._save()
+        self._publish_reading(reading)
         self._push_stat_soon()
         return True
+
+    def _publish_reading(self, reading):
+        """What feeds the Index and Consumption sensors, whichever frame it came from. Kept so that a
+        restart republishes this one and not an older reading (an index going back reads as a reset)."""
+        self.out.pub(f"{self.out.base}/reading", reading)
+        self.state["reading_published"] = reading
+        self._save()
 
     def _push_stat_soon(self):
         """Push the series to Home Assistant, off the decode loop: a slow server must not stall capture."""
@@ -585,10 +591,11 @@ class Decoder:
         self.out.pub(f"{self.out.base}/homerider", hr)
         self.state["hr"] = hr                        # kept separate from the LoRa "reading" state
         self._save()
-        if not has_lora:                             # no LoRa reading yet: this one stands in
-            self.out.pub(f"{self.out.base}/reading", dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
-        # the LoRa frame of this transmission was missed: the statistics get the day from this one
+        # The LoRa frame of this transmission was missed (or the module never sent one): this frame
+        # carries the same record, so it is the reading, for the sensors and the statistics alike.
         if not (lora_rd and lora_rd.get("index_time") == hr["index_time"]):
+            log.info("no LoRa reading for %s: published from the Homerider frame (%s L)", hr["index_time"], index_l)
+            self._publish_reading(dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
             self._push_stat_soon()
 
     def _family_b_reading(self, rec, t0, ref, has_lora):
@@ -612,7 +619,7 @@ class Decoder:
         self.state["hr"] = hr
         self._save()
         if not has_lora:                             # no LoRa frame: this is the reading
-            self.out.pub(f"{self.out.base}/reading", dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
+            self._publish_reading(dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
 
     def check(self, force=False):
         """Closes the current transmission after 20 s and updates the "module silent" alert."""
@@ -632,8 +639,9 @@ class Decoder:
         """On startup, publishes the last known state again (in case the broker lost retained messages)."""
         if self.state.get("published"):
             self.out.pub(f"{self.out.base}/state", self.state["published"])
-        if self.state.get("reading"):
-            self.out.pub(f"{self.out.base}/reading", self.state["reading"])
+        reading = self.state.get("reading_published") or self.state.get("reading")
+        if reading:
+            self.out.pub(f"{self.out.base}/reading", reading)
         if self.state.get("hr"):
             self.out.pub(f"{self.out.base}/homerider", self.state["hr"])
         if self.state.get("monthly"):

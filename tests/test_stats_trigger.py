@@ -18,8 +18,14 @@ T0 = dt.datetime(2026, 12, 19, 8, 55, 19).timestamp()
 class _Output:
     base = "cyble2mqtt/123456789abc"
 
+    def __init__(self):
+        self.sent = []
+
     def pub(self, topic, payload, retain=True):
-        pass
+        self.sent.append((topic.rsplit("/", 1)[1], payload))
+
+    def readings(self):
+        return [p for topic, p in self.sent if topic == "reading"]
 
 
 class _Stats:
@@ -72,6 +78,48 @@ class StatisticsPush(unittest.TestCase):
         self.dec._homerider_reading(self._daily(), T0, self.ref, has_lora=False)
         self.dec._monthly(lora.read_monthly(synth.lora_monthly_payload()), T0)
         self.assertEqual(len(self.stats.pushes), 0)
+
+
+class ReadingWithoutLoRa(unittest.TestCase):
+    """A transmission whose LoRa frame was missed: the Homerider frame, which carries the same
+    record, feeds the Index and Consumption sensors instead."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        c = {"data": self.dir.name, "input": "", "input_start": "", "meter": synth.METER.hex(), "save_iq": False}
+        self.out = _Output()
+        self.dec = cyble2mqtt.Decoder(c, self.out)
+        self.ref = {"h": {"counter": 10}, "level": 28.2}
+        self.midnight = dt.datetime.fromtimestamp(T0).astimezone().replace(
+            hour=0, minute=0, second=0, microsecond=0).isoformat(timespec="seconds")
+        self.daily = homerider.decode_daily(synth.homerider_payload())
+
+    def test_homerider_reading_is_published_when_the_lora_frame_was_missed(self):
+        self.dec.state["reading"] = {"index_l": synth.INDEX_L - 400, "index_time": "2026-12-18T00:00:00+01:00"}
+        self.dec._homerider_reading(self.daily, T0, self.ref, has_lora=True)
+        (reading,) = self.out.readings()
+        self.assertEqual((reading["index_l"], reading["yesterday_l"], reading["index_time"]),
+                         (synth.INDEX_L, synth.YESTERDAY_L, self.midnight))
+        self.assertEqual(reading["temperature_c"], synth.TEMP_DC / 10)
+
+    def test_no_second_reading_when_the_lora_frame_was_received(self):
+        self.dec.state["reading"] = {"index_l": synth.INDEX_L, "index_time": self.midnight}
+        self.dec._homerider_reading(self.daily, T0, self.ref, has_lora=True)
+        self.assertEqual(self.out.readings(), [])
+
+    def test_restart_republishes_the_latest_reading_not_an_older_lora_one(self):
+        # an index going back would be taken for a meter reset by Home Assistant
+        self.dec.state["reading"] = {"index_l": synth.INDEX_L - 400, "index_time": "2026-12-18T00:00:00+01:00"}
+        self.dec._homerider_reading(self.daily, T0, self.ref, has_lora=True)
+        again = cyble2mqtt.Decoder(self.dec.c, _Output())           # restart: state read back from disk
+        again.republish()
+        self.assertEqual([r["index_l"] for r in again.out.readings()], [synth.INDEX_L])
+
+    def test_a_lora_reading_is_still_known_as_such_after_a_homerider_one(self):
+        self.dec.state["reading"] = {"index_l": synth.INDEX_L - 400, "index_time": "2026-12-18T00:00:00+01:00"}
+        self.dec._homerider_reading(self.daily, T0, self.ref, has_lora=True)
+        self.assertEqual(self.dec.state["reading"]["index_time"], "2026-12-18T00:00:00+01:00")   # the LoRa one
 
 
 class MonthlyLoRaFrameIsLogged(unittest.TestCase):
