@@ -206,8 +206,9 @@ HA_TOKEN=eyJhbGciOi...
 A statistic `cyble2mqtt:<address>_water` appears; add it to the Energy dashboard (**Settings → Dashboards
 → Energy → Water consumption**) instead of the Index sensor. Consumption then lands on the right day.
 
-These statistics are built from the LoRa readings, so they need a family-A module; a family-B meter keeps
-the plain Index sensor.
+These statistics are built from the readings at midnight, so they need a family-A module; a family-B meter
+keeps the plain Index sensor. On a morning when the LoRa frame is missed, the Homerider frame — which carries
+the same reading — supplies the day instead, and the statistics are sent all the same.
 
 This is entirely opt-in: leave `HA_URL`/`HA_TOKEN` unset and nothing changes — no statistics are written,
 no connection to Home Assistant is made, and the Index sensor keeps working exactly as before.

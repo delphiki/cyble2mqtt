@@ -40,14 +40,10 @@ def statistic_id(meter):
     return f"cyble2mqtt:{meter}_water"
 
 
-def _monthly_table(row, when):
-    """The month table of a logged frame (LoRa or Homerider) if it is a monthly one, else None."""
-    if row.get("path") == "lora":
-        record = lora.read_monthly(bytes.fromhex(row["hex"]))
-    else:
-        info = homerider.decode_from_copies([(homerider.payload(bytes.fromhex(row["hex"])), row.get("blocks") or "")])
-        record = info and info["monthly"]
-    return lora.month_table(record, when.date()) if record else None
+def _homerider_records(row):
+    """What a logged Homerider frame holds, as far as its own blocks vouch for it: (daily, monthly)."""
+    info = homerider.decode_from_copies([(homerider.payload(bytes.fromhex(row["hex"])), row.get("blocks") or "")])
+    return (info["daily"], info["monthly"]) if info else (None, None)
 
 
 def _fill_from_month(by_day, table):
@@ -77,10 +73,11 @@ def index_series_from_frames(path):
     """Reads frames.jsonl and returns [(midnight_datetime, index_l), ...], one row per day, sorted.
 
     A daily LoRa frame reports the index at the midnight of its own day, so a day heard twice
-    (morning and evening) collapses to a single row (the later value wins). A monthly frame, LoRa or
-    Homerider, then fills the days of the previous month that no reading covers.
+    (morning and evening) collapses to a single row (the later value wins). The Homerider frame
+    carries the same record: it stands in on a day whose LoRa frame was missed. A monthly frame, LoRa
+    or Homerider, then fills the days of the previous month that no reading covers.
     """
-    by_day, months = {}, {}
+    by_day, from_homerider, months = {}, {}, {}
     try:
         f = open(path)
     except OSError as e:
@@ -91,14 +88,22 @@ def index_series_from_frames(path):
             try:
                 row = json.loads(line)
                 when = dt.datetime.fromisoformat(row["t"])
-                rd = lora.read_reading(bytes.fromhex(row["hex"])) if row.get("path") == "lora" else None
-                table = None if rd else _monthly_table(row, when)
+                if row.get("path") == "lora":
+                    frame = bytes.fromhex(row["hex"])
+                    rd, hr, monthly = lora.read_reading(frame), None, lora.read_monthly(frame)
+                else:
+                    rd, (hr, monthly) = None, _homerider_records(row)
+                table = lora.month_table(monthly, when.date()) if monthly else None
             except (ValueError, KeyError, TypeError, IndexError, struct.error):
                 continue
             if rd:
                 by_day[when.date()] = rd["index_l"]     # same day heard twice: keep the later reading
+            elif hr:
+                from_homerider[when.date()] = hr["index_l"]
             elif table:
                 months[table["month"]] = table
+    for day, index_l in from_homerider.items():         # only where no LoRa reading exists
+        by_day.setdefault(day, index_l)
     for month in sorted(months, reverse=True):           # latest first: a filled month anchors the one before
         _fill_from_month(by_day, months[month])
     # local midnight of each day (naive -> local zone, so a month that spans a clock change stays right)
