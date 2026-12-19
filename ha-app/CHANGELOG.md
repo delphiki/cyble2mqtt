@@ -1,3 +1,8 @@
+## 0.10.0
+
+- publish the reading from the Homerider frame when LoRa is missed
+- keep the statistics going on a day without its LoRa frame
+
 ## 0.9.0
 
 - read the record of the modules that send no LoRa frame
