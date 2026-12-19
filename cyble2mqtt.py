@@ -335,6 +335,7 @@ class Decoder:
         except (OSError, ValueError):
             self.state = {}
         self.hastats = hastats.HAStats(c) if c.get("ha_url") and c.get("ha_token") else None
+        self.stat_thread = None      # last statistics push (see _push_stat_soon)
         self.pending = None          # undecoded burst, maybe the first half of a split frame
         self.transmission = None     # current transmission (direct frame + relayed copy, ~4 s apart)
         self.start = None
@@ -390,6 +391,12 @@ class Decoder:
         log.debug("LoRa frame on %.1f MHz: crc %s, %s", channel / 1e6, crc_ok,
                   "reading" if rd else "monthly" if month else "other")
         if month and month["meter"] == self.c["meter"]:
+            # logged like a reading: the statistics are rebuilt from frames.jsonl
+            when = dt.datetime.fromtimestamp(s["t0"]).astimezone()
+            with open(os.path.join(self.c["data"], "frames.jsonl"), "a") as f:
+                f.write(json.dumps({"t": when.isoformat(timespec="milliseconds"), "path": "lora",
+                                    "channel_mhz": round(channel / 1e6, 1),
+                                    "level": s["level"], "hex": payload.hex()}) + "\n")
             self._monthly(month, s["t0"])
         if not rd:
             return payload is not None and crc_ok       # a valid LoRa frame of another kind: nothing else to try
@@ -419,13 +426,24 @@ class Decoder:
         old = self.state.get("reading")
         if old and rd["index_l"] < old["index_l"]:
             log.warning("reading went down (%s -> %s L): published anyway", old["index_l"], rd["index_l"])
-        self.out.pub(f"{self.out.base}/reading", reading)
-        self.state["reading"] = reading
+        self.state["reading"] = reading                  # the LoRa one: tells a LoRa module apart
         self.state["last"] = max(self.state.get("last") or 0, s["t0"])
-        self._save()
-        if self.hastats:                                 # off the decode loop: a slow broker must not stall capture
-            threading.Thread(target=self._push_stat, daemon=True).start()
+        self._publish_reading(reading)
+        self._push_stat_soon()
         return True
+
+    def _publish_reading(self, reading):
+        """What feeds the Index and Consumption sensors, whichever frame it came from. Kept so that a
+        restart republishes this one and not an older reading (an index going back reads as a reset)."""
+        self.out.pub(f"{self.out.base}/reading", reading)
+        self.state["reading_published"] = reading
+        self._save()
+
+    def _push_stat_soon(self):
+        """Push the series to Home Assistant, off the decode loop: a slow server must not stall capture."""
+        if self.hastats:
+            self.stat_thread = threading.Thread(target=self._push_stat, daemon=True)
+            self.stat_thread.start()
 
     def _push_stat(self):
         # Re-push the whole series from frames.jsonl (which already holds the new reading): the sum is
@@ -540,6 +558,7 @@ class Decoder:
         self.out.pub(f"{self.out.base}/monthly", table)
         self.state["monthly"] = table
         self._save()
+        self._push_stat_soon()                           # the table fills days no reading covers
 
     def _homerider_reading(self, daily, t0, ref, has_lora):
         """Publish the figures decoded from the Homerider frame itself (see homerider.application).
@@ -572,8 +591,12 @@ class Decoder:
         self.out.pub(f"{self.out.base}/homerider", hr)
         self.state["hr"] = hr                        # kept separate from the LoRa "reading" state
         self._save()
-        if not has_lora:                             # no LoRa reading yet: this one stands in
-            self.out.pub(f"{self.out.base}/reading", dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
+        # The LoRa frame of this transmission was missed (or the module never sent one): this frame
+        # carries the same record, so it is the reading, for the sensors and the statistics alike.
+        if not (lora_rd and lora_rd.get("index_time") == hr["index_time"]):
+            log.info("no LoRa reading for %s: published from the Homerider frame (%s L)", hr["index_time"], index_l)
+            self._publish_reading(dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
+            self._push_stat_soon()
 
     def _family_b_reading(self, rec, t0, ref, has_lora):
         """Publish the record of a module that sends no LoRa frame (see homerider.read_family_b).
@@ -596,7 +619,7 @@ class Decoder:
         self.state["hr"] = hr
         self._save()
         if not has_lora:                             # no LoRa frame: this is the reading
-            self.out.pub(f"{self.out.base}/reading", dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
+            self._publish_reading(dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
 
     def check(self, force=False):
         """Closes the current transmission after 20 s and updates the "module silent" alert."""
@@ -616,8 +639,9 @@ class Decoder:
         """On startup, publishes the last known state again (in case the broker lost retained messages)."""
         if self.state.get("published"):
             self.out.pub(f"{self.out.base}/state", self.state["published"])
-        if self.state.get("reading"):
-            self.out.pub(f"{self.out.base}/reading", self.state["reading"])
+        reading = self.state.get("reading_published") or self.state.get("reading")
+        if reading:
+            self.out.pub(f"{self.out.base}/reading", reading)
         if self.state.get("hr"):
             self.out.pub(f"{self.out.base}/homerider", self.state["hr"])
         if self.state.get("monthly"):

@@ -95,6 +95,13 @@ class SeriesAndMessage(unittest.TestCase):
             for t, kind, value in rows:
                 if kind == "reading":
                     row = {"path": "lora", "hex": synth.lora_payload(index_l=value).hex()}
+                elif kind in ("reading-hr", "reading-hr-damaged"):
+                    raw = bytearray(synth.homerider_raw(synth.homerider_payload(index_l=value)))
+                    blocks = "v" * 15
+                    if kind == "reading-hr-damaged":             # the blocks holding the index: wrong CRC, wrong parity
+                        raw[10 + 2 + 9 * 18 + 3] ^= 0x10
+                        blocks = "v" * 9 + "xx" + "v" * 4
+                    row = {"path": "direct", "hex": bytes(raw).hex(), "blocks": blocks}
                 else:
                     frame = synth.lora_monthly_payload(month=11, daily_l=value, offset_l=min(value) - 1)
                     if kind == "monthly-lora":
@@ -142,6 +149,22 @@ class SeriesAndMessage(unittest.TestCase):
                             ("2026-12-01T08:55:00+01:00", "reading", 500000),
                             ("2026-12-03T11:12:00+01:00", "monthly-hr", self.NOV)])
         self.assertEqual(got, {"2026-11-30": 499000, "2026-12-01": 500000})
+
+    # --- a morning without its LoRa frame ---------------------------------------------------------
+    def test_homerider_frame_gives_the_day_its_lora_frame_missed(self):
+        got = self._series([("2026-12-18T08:54:00+01:00", "reading", 564636),
+                            ("2026-12-19T08:55:19+01:00", "reading-hr", 564991)])
+        self.assertEqual(got, {"2026-12-18": 564636, "2026-12-19": 564991})
+
+    def test_lora_reading_wins_over_the_homerider_frame_of_the_same_day(self):
+        got = self._series([("2026-12-19T08:55:19+01:00", "reading-hr", 111111),
+                            ("2026-12-19T08:54:55+01:00", "reading", 564991)])
+        self.assertEqual(got, {"2026-12-19": 564991})
+
+    def test_homerider_frame_with_damaged_reading_blocks_is_not_used(self):
+        got = self._series([("2026-12-18T08:54:00+01:00", "reading", 564636),
+                            ("2026-12-19T08:55:19+01:00", "reading-hr-damaged", 564991)])
+        self.assertEqual(got, {"2026-12-18": 564636})
 
     def test_series_missing_file(self):
         self.assertEqual(hastats.index_series_from_frames("/nonexistent/frames.jsonl"), [])
