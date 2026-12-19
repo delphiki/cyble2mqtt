@@ -319,8 +319,8 @@ def merge(copies):
 #
 # Worked out on the author's family-A meter, over three weeks: the parity holds on every word of
 # every frame (1776/1776, rarer frame types included) and the record equals the LoRa bytes on every
-# transmission received both ways (26/26). EXPERIMENTAL on a family-B meter, where no LoRa frame
-# exists to compare with.
+# transmission received both ways (26/26). The interleaving and the parity are the same on the
+# modules that send no LoRa frame (family B), but their 96 bytes hold another record: read_family_b().
 
 APPLICATION_START = 42   # first payload byte of block 3
 RECORD_OFFSET = 30       # application byte = LoRa byte + 30 (LoRa 14..64 -> application 44..94)
@@ -374,15 +374,56 @@ def decode_daily(s):
     interleaving, not a cipher.
     """
     app = application(s)
-    if app is None:
+    if app is None or _is_family_b(app):
         return None
     return lora.read_record(bytes(14) + app[RECORD_OFFSET + 14:RECORD_OFFSET + 65])
+
+
+def _is_family_b(app):
+    return app[0] == 0x08 and app[5:7] == b"\x63\xfd"
+
+
+def read_family_b(app):
+    """The record of a module that sends no LoRa frame, from its 96 application bytes, or None.
+
+    It is not the record of the LoRa modules. The index is the one at the moment of transmission,
+    not at midnight, and the module counts what was used since the last two midnights of its own
+    clock (little-endian, litres):
+        7-10   index
+        13-15  used since the midnight that started yesterday  -> index_midnight_l = index - this
+        19-21  used since the midnight before that             -> day_before_l = this - the former
+    Byte 3 tells two variants apart. On variant 4 only:
+        29-31  used since this morning's midnight              -> yesterday_l = bytes 13-15 - this
+        32-40  the three days before those (history_l)
+    On variant 0 the whole of yesterday is not in the frame: it shows a day later, as day_before_l.
+
+    Worked out from the internal consistency of 18 modules over five days (the two transmissions of
+    a day share one midnight reference, 41/41; the references of consecutive days differ by
+    day_before_l, 72/72). Never checked against a utility's figures: these modules publish none.
+    """
+    if app is None or len(app) < 96 or not _is_family_b(app):
+        return None
+    index_l = int.from_bytes(app[7:11], "little")
+    since_1d = int.from_bytes(app[13:16], "little")
+    since_2d = int.from_bytes(app[19:22], "little")
+    if since_2d < since_1d or since_2d > index_l:
+        return None
+    rec = {"variant": app[3], "index_l": index_l, "since_midnight_1d_l": since_1d,
+           "since_midnight_2d_l": since_2d, "index_midnight_l": index_l - since_1d,
+           "day_before_l": since_2d - since_1d}
+    if app[3] == 4:
+        today = int.from_bytes(app[29:32], "little")
+        if today > since_1d:
+            return None
+        rec.update(today_l=today, yesterday_l=since_1d - today,
+                   history_l=[int.from_bytes(app[i:i + 3], "little") for i in (32, 35, 38)])
+    return rec
 
 
 def decode_monthly(s):
     """The monthly record of a Homerider payload: the fields of lora.read_monthly_record(), or None."""
     app = application(s)
-    if app is None:
+    if app is None or _is_family_b(app):
         return None
     return lora.read_monthly_record(bytes(14) + app[RECORD_OFFSET + 14:RECORD_OFFSET + 65])
 
@@ -412,6 +453,7 @@ def decode_from_copies(copies):
         daily           : decode_daily() if the blocks holding the reading survived, else None;
                           the fields held by other blocks are left out if those did not survive
         monthly         : decode_monthly() if all the blocks of the record survived, else None
+        family_b        : read_family_b() if the first three pairs of blocks survived, else None
     The reading decodes as soon as its own blocks are intact, even if an unrelated block is not.
     """
     merged = merge(copies)
@@ -427,6 +469,9 @@ def decode_from_copies(copies):
     # the monthly record fills LoRa bytes 14-64: every pair of blocks from the counter's to the last
     whole = len(p) >= APPLICATION_START + 192 and all(_pair_ok(p, s, pair) for pair in range(_COUNTER_PAIR, 6))
     monthly = decode_monthly(p) if whole else None
+    # the family-B record sits in application bytes 0-40: the first three pairs of blocks
+    head = len(p) >= APPLICATION_START + 192 and all(_pair_ok(p, s, pair) for pair in range(3))
+    family_b = read_family_b(application(p)) if head else None
     if s.count("x"):
         ftype = "damaged"
     else:
@@ -438,4 +483,5 @@ def decode_from_copies(copies):
         "family": family(p) if blocks_ok(s, *_FAMILY_BYTES) else None,
         "daily": daily,
         "monthly": monthly,
+        "family_b": family_b,
     }

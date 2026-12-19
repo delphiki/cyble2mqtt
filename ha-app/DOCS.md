@@ -30,6 +30,10 @@ first). Full documentation: <https://github.com/delphiki/cyble2mqtt>.
 | `ha_unit` | Unit of that statistic (`L` or `m³`). |
 | `ha_spread` | Spread a day's consumption evenly over its 24 hours instead of one block at 00:00. |
 
+Modules that send no LoRa frame (**Meter mode** `Homerider (decoded)`) are read from the Homerider frame:
+**Index** is then the reading at the moment of transmission, and **Consumption yesterday** only exists on
+some of them. That decoding is experimental (see the project README).
+
 A few times a month the module also sends the consumption of each day of the previous month: it shows up as
 **Consumption last month** and fills the days the radio missed in that statistic.
 

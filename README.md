@@ -10,8 +10,9 @@ No cloud, no utility account, no key: the reading is picked straight off the air
 published figures **to the litre**.
 
 > **Will it work with my meter?** Yes if your module also broadcasts its reading over LoRa (family A): that
-> is fully supported and verified to the litre. Modules that only send the Homerider frame (family B) are
-> decoded too, but that path is **experimental** — not yet confirmed on such a meter. See
+> is fully supported and verified to the litre. Modules that only send the Homerider frame (family B) carry
+> another record; its index and consumptions are decoded too, but that path is **experimental** — worked out
+> from the frames alone, never checked against a utility's figures. See
 > [Is my meter supported?](#is-my-meter-supported)
 
 ---
@@ -40,11 +41,11 @@ Your module transmits twice a day (around 08:55 and 20:55). Each time, it sends:
 - a **LoRa frame** (~24–40 s before the main one) that is **not encrypted** — it carries the **index at
   midnight** and **yesterday's consumption**, in litres. Only family-A modules send it; when it is there,
   it is the reading cyble2mqtt publishes.
-- a **Homerider / wM-Bus frame** in a proprietary format. It is **not** encrypted either: it carries the very
-  same record, interleaved bit by bit and protected by parity (see
+- a **Homerider / wM-Bus frame** in a proprietary format. It is **not** encrypted either: on a family-A
+  module it carries the very same record, interleaved bit by bit and protected by parity (see
   [Encrypted meters (family B)](#encrypted-meters-family-b)). cyble2mqtt decodes it on every transmission: it
-  gives the signal, counter and radio path, cross-checks the LoRa reading, and is the reading itself on a
-  module that sends no LoRa frame.
+  gives the signal, counter and radio path and cross-checks the LoRa reading. A module that sends no LoRa
+  frame (family B) puts another record in it, with its own index — that is then the reading.
 
 A nearby Homerider repeater relays the frame ~4 s later; cyble2mqtt combines both copies block by block, so a
 block one copy lost to a bit error is taken from the other.
@@ -155,8 +156,8 @@ A **"Water meter"** device with:
 
 | Entity | Content |
 |---|---|
-| **Index** | meter reading at midnight, in litres (`total_increasing`, usable in the Energy dashboard — but for consumption to land on the right day see [Correct dates in the Energy dashboard](#correct-dates-in-the-energy-dashboard-optional)) |
-| **Consumption yesterday** | litres used the previous day |
+| **Index** | meter reading at midnight (family B: at the moment of transmission), in litres (`total_increasing`, usable in the Energy dashboard — but for consumption to land on the right day see [Correct dates in the Energy dashboard](#correct-dates-in-the-energy-dashboard-optional)) |
+| **Consumption yesterday** | litres used the previous day (family B: only on the modules whose record holds it, see [Is my meter supported?](#is-my-meter-supported)) |
 | **Consumption last month** | litres used over the previous calendar month, from the monthly frame; attributes: `month`, `daily_l` (litres of each day), `offset_l`, `received` |
 | **Index date** | the midnight the index refers to |
 | **Meter mode** | `LoRa (clear)` or `Homerider (decoded)` — how the reading is obtained (see below). Attributes: `family` (A/B), `has_lora` |
@@ -177,7 +178,8 @@ temperature 2, 3 and 4 readings later; that history is published as `temperature
 payload. (The entity ids keep the historical `guess_` prefix so Home Assistant history is preserved across
 the rename.) One more diagnostic, **Index (Homerider)**, is decoded straight from the Homerider frame and
 disabled by default — on a family-A meter it is a live cross-check of **Index** against LoRa; on a family-B
-meter **Index** itself comes from it.
+meter **Index** itself comes from it. The temperature, two-day consumption and daily event time above exist
+on family A only.
 
 **The monthly frame.** On the 3rd of each month, then every 4 days, the module sends another frame: the
 consumption of **each day of the previous month**. cyble2mqtt publishes it on `cyble2mqtt/<address>/monthly`
@@ -245,11 +247,15 @@ There are two families of modules:
 
 - **Family A** — broadcasts the reading in clear over LoRa. **Fully supported**: you get Index and
   Consumption. The **Meter mode** sensor shows `LoRa (clear)`.
-- **Family B** — never sends the LoRa frame. The reading is still *in* the Homerider frame, interleaved bit
-  by bit, and cyble2mqtt decodes it (see [Encrypted meters (family B)](#encrypted-meters-family-b)): Index,
-  Consumption, Temperature and the other figures. This decoding is **experimental** — worked out and verified
-  on the author's family-A meter, not yet confirmed on a real family-B meter. The **Meter mode** sensor shows
-  `Homerider (decoded)`.
+- **Family B** — never sends the LoRa frame. Its Homerider frame is interleaved the same way but holds
+  **another record**: the index *at the moment of transmission* (not at midnight) and what was used since the
+  last two midnights. cyble2mqtt publishes the **Index** from it and, on `cyble2mqtt/<address>/homerider`, the
+  index at yesterday's midnight (`index_midnight_l`) and the consumption of the day before yesterday
+  (`day_before_l`). **Consumption yesterday** is only there on one variant of the record (byte 3 = `04`, which
+  also gives `today_l` and three more days in `history_l`); on the other variant yesterday's figure is not in
+  the frame and shows a day later as `day_before_l`. This decoding is **experimental**: it rests on the
+  internal consistency of 18 modules over five days, never on a utility's figures, and the litre is assumed.
+  The **Meter mode** sensor shows `Homerider (decoded)`.
 
 So after the first transmission, just look at **Meter mode**. If it says `LoRa (clear)`, you're all set. If
 it says `Homerider (decoded)`, see [Encrypted meters (family B)](#encrypted-meters-family-b).
@@ -388,6 +394,9 @@ each reproducible from `frames.jsonl`:
   | 44–94 | **bytes 14–64 of the LoRa frame of the same transmission, verbatim** |
   | 95 | `63` (constant) |
 
+  (Byte 20 of the record is `04` on every daily record; byte 21 is a flag — `20` on some modules, `00` on
+  others — not a constant.)
+
   So the 32-bit index, yesterday's consumption, the 2-day consumption, the temperatures and the daily-event
   time are all there, and one parser (`lora.read_record()`) reads both frames. Checked on three weeks of the
   author's frames: the record equals the LoRa bytes on every transmission received both ways (26/26, 51 bytes
@@ -410,12 +419,37 @@ each reproducible from `frames.jsonl`:
 
   A day's consumption is its value **plus an offset**. Checked to the litre against the utility's figures on
   the two months captured: October with no offset (29/29 intervals, and the same monthly total), November
-  with an offset of 105 L on each of its 30 days (30/30). Why there is an offset is **not established**: the
-  quietest day used 0 L in October and 106 L in November, so it may be that minimum less one. Two months
-  cannot prove the rule.
+  with an offset of 105 L on each of its 30 days (30/30). The offset is the month's smallest daily consumption less one
+  (0 when that day used nothing); see below.
 
 So the Homerider payload is **not a cipher at all** — it is an interleaved, parity-protected copy of the
 record, and its daily and monthly records are read.
+
+- **Modules without LoRa carry another record.** Checked on the neighbouring modules heard during a
+  temporary capture: same interleaving and parity (242/242 frames with every block CRC good, 27 modules),
+  but the application bytes start with `08 00 .. .. .. 63 fd` and have no run of zeros. What is established
+  (`homerider.read_family_b()`, little-endian, litres):
+
+  | Application bytes | Content |
+  |---|---|
+  | 3 | variant (`00` on 14 modules, `04` on 4) |
+  | 7–10 | index at the moment of transmission |
+  | 11–12 | variant `00`: bits 9–15 = the module's clock, in quarter-hours (90/90 within 20 min of reception) |
+  | 13–15 | used since the midnight that started yesterday |
+  | 19–21 | used since the midnight before that |
+  | 29–31 | variant `04`: used since this morning's midnight (12/12) |
+  | 32–40 | variant `04`: the three days before those |
+
+  The evidence is internal consistency: the two transmissions of a day give the same midnight index (41/41
+  days), the midnight indexes of consecutive days differ by exactly bytes 19–21 minus bytes 13–15 (72/72),
+  and each midnight index lies between the indexes transmitted either side of midnight (24/24). On variant
+  `00` yesterday's whole consumption is nowhere in the frame (searched at every offset, 36 morning frames).
+  Not understood: bytes 16–18 (bytes 13–15 less a small volume), 22–24 (a longer sliding window), 25–27,
+  28–31 and the 22-byte profile at 34–55 of variant `00`. A third kind of module (5 heard) has yet another
+  header and is not read at all.
+- **The monthly offset is the month's smallest daily consumption, less one.** Seen on the author's November
+  and on two other family-A modules, whose table plus offset equals their own daily "yesterday" figure on
+  each of the 5 days that could be compared, and whose smallest stored value is 1.
 
 Still not understood: bytes 16, 18, 47–49, 52, 54, 55 and 59–63 of the daily record (they vary from day to
 day but match nothing known), the content of a third record type (`B`, seen once), and the polynomials of a
@@ -423,17 +457,16 @@ few checksum bytes (daily record byte 15, header bytes 22, 25 and 38–41).
 
 ### What that means for a no-LoRa meter
 
-This is the real payoff, and cyble2mqtt **does it live**: on a family-B meter the Homerider frame drives the
-**Index**, **Consumption yesterday**, **Temperature** and the other diagnostic sensors — the same entities a
-family-A meter gets from LoRa — and every decoded frame is also published on
-`cyble2mqtt/<address>/homerider` (with `day_before_l`, the day-before-yesterday's consumption, taken from the
-2-day total). On family A the decode runs too, as a live cross-check against the LoRa reading (it logs if
-they ever diverge). One honest caveat:
+On a family-B meter the Homerider frame is the only source, and cyble2mqtt reads it live: **Index** (as of
+the transmission, so it moves twice a day), and on `cyble2mqtt/<address>/homerider` the midnight index and
+the consumptions listed under [Is my meter supported?](#is-my-meter-supported). On family A the decode runs
+too, as a live cross-check against the LoRa reading (it logs if they ever diverge). Two honest caveats:
 
-- **Verified on the author's family-A meter only.** A family-B module sends no LoRa frame to compare with, so
-  nothing proves yet that its record has the same layout. If the figures look wrong on yours, run
-  `python3 tools/analyze_encryption.py frames.jsonl readings.json`: its **bit-plane attack** looks for the
-  index bits on *your* frames from your published indexes.
+- **Never checked against a utility.** These modules send no LoRa frame and their owners' figures are not
+  known, so the layout rests on its internal consistency alone. If the figures look wrong on yours, compare
+  **Index** with the meter's dial.
+- **The midnights are the module's.** Its clock is not synchronised; over the modules heard, the midnight
+  reference fell between 23:29 and 02:08.
 
 (The separate UK HRS capture — wmbusmeters issue #2069, a *different* config with CI `0x8C` — *is* flagged
 encrypted by wmbusmeters, so this decoder is for the `0x53` Homerider format, not necessarily that

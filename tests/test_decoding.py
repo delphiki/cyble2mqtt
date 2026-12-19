@@ -190,6 +190,56 @@ class HomeriderMonthly(unittest.TestCase):
         self.assertIsNone(info["monthly"])
 
 
+class HomeriderFamilyB(unittest.TestCase):
+    """Modules that send no LoRa frame carry another record: the index when they transmit and what
+    was used since the last two midnights."""
+
+    def test_index_and_midnight_references(self):
+        app = synth.family_b_application(variant=0, index_l=628305, since_1d_l=141, since_2d_l=235)
+        self.assertEqual(homerider.read_family_b(app),
+                         {"variant": 0, "index_l": 628305, "since_midnight_1d_l": 141,
+                          "since_midnight_2d_l": 235, "index_midnight_l": 628164, "day_before_l": 94})
+
+    def test_variant_4_also_gives_today_and_yesterday(self):
+        app = synth.family_b_application(variant=4, index_l=2563053, since_1d_l=499, since_2d_l=785,
+                                         today_l=229, history_l=(207, 185, 501))
+        rec = homerider.read_family_b(app)
+        self.assertEqual((rec["today_l"], rec["yesterday_l"], rec["day_before_l"]), (229, 270, 286))
+        self.assertEqual(rec["history_l"], [207, 185, 501])      # the three days before those
+
+    def test_a_family_a_record_is_not_read_as_family_b(self):
+        self.assertIsNone(homerider.read_family_b(synth.application_record()))
+
+    def test_inconsistent_counters_are_rejected(self):
+        # less used since two midnights ago than since the last one: not this record
+        self.assertIsNone(homerider.read_family_b(synth.family_b_application(since_1d_l=500, since_2d_l=400)))
+
+    def test_family_b_frame_has_no_daily_record(self):
+        app = bytearray(synth.family_b_application())
+        app[44] = 0x5A                                           # bytes that happen to look like a daily record
+        app[50:52] = b"\x04\x20"
+        p = synth.homerider_payload(application=bytes(app))
+        self.assertIsNone(homerider.decode_daily(p))
+
+    def test_decoded_from_the_copies_of_a_transmission(self):
+        p = synth.homerider_payload(application=synth.family_b_application(variant=4))
+        info = homerider.decode_from_copies([(p, "v" * 15)])
+        self.assertEqual(info["family"], "B")
+        self.assertIsNone(info["daily"])
+        self.assertEqual(info["family_b"]["index_l"], 2563848)
+        self.assertEqual(info["family_b"]["yesterday_l"], 270)
+
+    def test_not_decoded_when_its_blocks_are_damaged(self):
+        p = bytearray(synth.homerider_payload(application=synth.family_b_application()))
+        p[42 + 5] ^= 0x20                                        # one bit of the first pair of blocks
+        info = homerider.decode_from_copies([(bytes(p), "vvvxvvvvvvvvvvv")])
+        self.assertIsNone(info["family_b"])
+
+    def test_family_a_frame_has_no_family_b_record(self):
+        info = homerider.decode_from_copies([(synth.homerider_payload(), "v" * 15)])
+        self.assertIsNone(info["family_b"])
+
+
 class HomeriderRadio(unittest.TestCase):
     def test_direct_frame(self):
         raw = synth.homerider_raw(synth.homerider_payload())
@@ -237,6 +287,17 @@ class LoRaFrame(unittest.TestCase):
     def test_other_frame_type_has_no_reading(self):
         p = bytearray(synth.lora_payload())
         p[20:22] = b"\x1e\xc7"
+        self.assertIsNone(lora.read_reading(bytes(p)))
+
+    def test_daily_record_whose_flag_byte_is_clear(self):
+        # byte 21 is a flag, not a constant: some modules send 04 00 with the very same record
+        p = bytearray(synth.lora_payload())
+        p[20:22] = b"\x04\x00"
+        self.assertEqual(lora.read_reading(bytes(p))["index_l"], synth.INDEX_L)
+
+    def test_record_of_another_type_is_not_a_reading(self):
+        p = bytearray(synth.lora_payload())
+        p[14] = (p[14] & 0xF0) | 0x0B               # a third record type, whatever bytes 20-21 hold
         self.assertIsNone(lora.read_reading(bytes(p)))
 
     def test_monthly_frame_lists_each_day_of_a_month(self):
@@ -363,6 +424,31 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(state["monthly"]["total_l"], sum(400 + d for d in range(31)))
             self.assertIn(" MQTT cyble2mqtt/123456789abc/monthly ", log)
             self.assertNotIn("/reading ", log)                   # a monthly frame is not a reading
+
+
+    def test_replay_of_a_family_b_frame(self):
+        app = synth.family_b_application(variant=4, index_l=2563053, since_1d_l=499, since_2d_l=785, today_l=229)
+        parts = [synth.noise_cu8(1.5, seed=30),
+                 synth.fsk_iq(synth.homerider_raw(synth.homerider_payload(application=app)), 4800, 90e3, 5e3, seed=31),
+                 synth.noise_cu8(1.5, seed=32)]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "replay.cu8")
+            np.concatenate(parts).tofile(path)
+            env = dict(os.environ, METER="5322 12.34.56.78.9A.BC", INPUT=path, INPUT_START="2026-11-27T16:13:00",
+                       DATA_DIR=os.path.join(d, "data"), MQTT_HOST="", TZ="Europe/Paris", DECODE_WORKERS="1")
+            out = subprocess.run([sys.executable, APP], env=env, capture_output=True, text=True, timeout=int(os.environ.get("TEST_TIMEOUT", 600)))
+            log = out.stdout + out.stderr
+            self.assertEqual(out.returncode, 0, log)
+            with open(os.path.join(d, "data", "state.json")) as fh:
+                state = json.load(fh)
+            self.assertEqual(state["published"]["meter_mode"], "Homerider (decoded)")
+            hr = state["hr"]
+            self.assertEqual(hr["index_l"], 2563053)             # the index when the module transmitted
+            self.assertTrue(hr["index_time"].startswith("2026-11-27T16:13:"), hr)
+            self.assertEqual(hr["index_midnight_l"], 2563053 - 499)
+            self.assertEqual(hr["index_midnight_time"], "2026-11-26T00:00:00+01:00")
+            self.assertEqual((hr["today_l"], hr["yesterday_l"], hr["day_before_l"]), (229, 270, 286))
+            self.assertIn(" MQTT cyble2mqtt/123456789abc/reading ", log)   # no LoRa: this is the reading
 
 
 if __name__ == "__main__":
