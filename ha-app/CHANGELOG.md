@@ -1,3 +1,9 @@
+## 0.9.0
+
+- read the record of the modules that send no LoRa frame
+- bring the README in line with what is released
+- show the icon at the top of the README
+
 ## 0.8.1
 
 - give the Home Assistant app an icon and a logo
