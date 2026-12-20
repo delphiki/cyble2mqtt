@@ -18,6 +18,7 @@ Usage (backfill the whole history from frames.jsonl):
 No extra dependency: the tiny WebSocket client below uses the standard library only.
 """
 import base64
+import bisect
 import datetime as dt
 import json
 import logging
@@ -110,7 +111,133 @@ def index_series_from_frames(path):
     return [(dt.datetime.combine(d, dt.time()).astimezone(), v) for d, v in sorted(by_day.items())]
 
 
-def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", statistic=None, spread=False):
+# --- modules that send no LoRa frame (family B) ------------------------------------------------
+# Their record is not a reading at midnight: it holds the index when the module transmits, twice a
+# day, what was used since the last midnights and, on one variant, 24 hourly volumes. So their
+# statistics are hourly: every figure the frames give is a point (time, index), and the index at
+# the end of each clock hour is read off the line through those points.
+
+def family_b_transmissions(path):
+    """Reads frames.jsonl and returns [(time, record), ...]: the family-B record of each transmission."""
+    out = []
+    try:
+        f = open(path)
+    except OSError:
+        return out
+    with f:
+        for line in f:
+            try:
+                row = json.loads(line)
+                when = dt.datetime.fromisoformat(row["t"]).astimezone()
+                if row.get("path") == "lora":
+                    continue
+                info = homerider.decode_from_copies([(homerider.payload(bytes.fromhex(row["hex"])),
+                                                      row.get("blocks") or "")])
+            except (ValueError, KeyError, TypeError, IndexError, struct.error):
+                continue
+            rec = info and info["family_b"]
+            # a transmission is logged twice (direct, then relayed a few seconds later)
+            if rec and (not out or (when - out[-1][0]).total_seconds() > 60):
+                out.append((when, rec))
+    return out
+
+
+def _family_b_points(transmissions):
+    """Every (time in seconds, index) the records give, sorted: transmissions, midnights, profile hours."""
+    live = [(when.timestamp(), rec["index_l"]) for when, rec in transmissions]
+    extra, hours_of = {}, {}
+    known = {"seen": [], "lag_h": None}
+    for when, rec in transmissions:
+        if "hourly_l" in rec:
+            homerider.track_profile_lag(known, when.timestamp(), rec["index_l"], rec["hourly_l"])
+        day = when.replace(hour=0, minute=0, second=0, microsecond=0)
+        if when - day < dt.timedelta(minutes=15):        # the module's clock runs a few minutes late:
+            continue                                     # its midnights may still be yesterday's
+        back = [(1, "since_midnight_1d_l"), (2, "since_midnight_2d_l")] + [(0, "today_l")] * ("today_l" in rec)
+        for days, key in back:
+            midnight = dt.datetime.combine(when.date() - dt.timedelta(days=days), dt.time()).astimezone()
+            extra[midnight.timestamp()] = rec["index_l"] - rec[key]
+    # The lag of the profile is a constant of the module: once learnt, it dates the profiles sent
+    # before it was known too. Two transmissions in a row are 12 of the hours of a later profile,
+    # scaled so that they add up to what the index gained: the profile never moves a reading.
+    lag = known["lag_h"]
+    for k in range(len(transmissions) - 1 if lag is not None else 0):
+        (ta, a), (tb, b) = ((w.timestamp(), r) for w, r in transmissions[k:k + 2])
+        if not homerider.half_day(ta, tb):
+            continue
+        after = transmissions[k + 2] if k + 2 < len(transmissions) else None
+        if after and homerider.half_day(tb, after[0].timestamp()) and "hourly_l" in after[1]:
+            hours = after[1]["hourly_l"][lag:lag + 12]
+        elif lag == 0 and "hourly_l" in b:
+            hours = b["hourly_l"][12:]
+        else:
+            continue
+        used, total = b["index_l"] - a["index_l"], sum(hours)
+        if total <= 0 or abs(total - used) > max(2.0, 0.05 * used):
+            continue
+        done = 0.0
+        for j, litres in enumerate(hours[:-1]):
+            done += litres
+            hours_of[ta + (j + 1) * (tb - ta) / 12] = a["index_l"] + used * done / total
+
+    # The transmitted indexes are the reference. A midnight that would make the index go back or
+    # pass the next transmitted one is left out; an hour of the profile, good to 2 %, gives way to
+    # the exact figures around it.
+    points = dict(live)
+    for source, exact in ((extra, True), (hours_of, False)):
+        times = sorted(points)
+        values = [points[t] for t in times]
+        for t, v in source.items():
+            if t in points:
+                continue
+            k = bisect.bisect(times, t)
+            lo = values[k - 1] if k else v
+            hi = values[k] if k < len(values) else v
+            if lo <= v <= hi:
+                points[t] = v
+            elif not exact and lo <= hi:
+                points[t] = min(max(v, lo), hi)
+    return sorted(points.items())
+
+
+def family_b_series(transmissions, spread=False):
+    """[(end of a clock hour, index), ...] from the family-B records of frames.jsonl.
+
+    Between two points an hour apart or less (the hours of a profile) the index is read on the
+    straight line. On a longer stretch nothing says when the water ran: it is all put where the
+    stretch ends, or drawn evenly along it with spread=True (cosmetic, like HA_SPREAD on family A).
+    """
+    pts = _family_b_points(transmissions)
+    rows, i = [], 0
+    for hour in range(int(-(-pts[0][0] // 3600)), int(pts[-1][0] // 3600) + 1) if pts else ():
+        t = hour * 3600
+        while i + 2 < len(pts) and pts[i + 1][0] < t:
+            i += 1
+        (t1, v1), (t2, v2) = pts[i], pts[min(i + 1, len(pts) - 1)]
+        if t >= t2:
+            v = v2
+        elif t > t1 and (spread or t2 - t1 <= 3900):
+            v = v1 + (v2 - v1) * (t - t1) / (t2 - t1)
+        else:
+            v = v1
+        rows.append((dt.datetime.fromtimestamp(t).astimezone(), v))
+    return rows
+
+
+def series_from_frames(path, spread=False):
+    """The statistics rows of frames.jsonl and their kind: (rows, hourly).
+
+    A module that sends the reading at midnight gives one row per day (index_series_from_frames);
+    one that does not gives one row per hour (family_b_series).
+    """
+    rows = index_series_from_frames(path)
+    if rows:
+        return rows, False
+    return family_b_series(family_b_transmissions(path), spread), True
+
+
+def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", statistic=None, spread=False,
+                         hourly=False):
     """Builds the recorder/import_statistics command. rows: [(midnight_datetime, index_l), ...].
 
     The index is cumulative, so it is both the ``state`` and the running ``sum``; Home Assistant
@@ -126,6 +253,9 @@ def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", stati
     linearly between two consecutive daily readings, so a day's consumption is drawn evenly across its
     hours instead of as one block at 00:00. (We have no sub-daily resolution, so this is a cosmetic even
     split; the daily and monthly totals are identical.)
+
+    With ``hourly=True`` the rows are already [(end of a clock hour, index), ...] (see
+    family_b_series): each one is placed at the start of its hour, and ``spread`` does nothing here.
     """
     sid = statistic or statistic_id(meter)
     scale = 1e-3 if unit in ("m³", "m3") else 1         # the index is in litres
@@ -149,7 +279,9 @@ def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", stati
         return point(d - dt.timedelta(days=1), v)
 
     stats = []
-    if spread:
+    if hourly:
+        stats = [point(t - dt.timedelta(hours=1), v) for t, v in rows]
+    elif spread:
         for (ma, sa), (mb, sb) in zip(rows, rows[1:]):
             if mb - ma == dt.timedelta(days=1):         # fill day `ma` (00:00 ma -> 00:00 mb) hour by hour
                 conso = sb - sa
@@ -319,11 +451,19 @@ class HAStats:
         self.sid = c.get("ha_statistic") or statistic_id(self.meter)
         self.spread = bool(c.get("ha_spread"))
 
-    def push_rows(self, rows, timeout=15):
+    def push_rows(self, rows, timeout=15, hourly=False):
         if not rows:
             return
-        msg = build_import_message(self.meter, rows, self.unit, statistic=self.sid, spread=self.spread)
+        msg = build_import_message(self.meter, rows, self.unit, statistic=self.sid, spread=self.spread,
+                                   hourly=hourly)
         _ws_call(self.url, self.token, msg, timeout=timeout)
+
+    def push_frames(self, frames_path, timeout=15):
+        """Send everything frames.jsonl holds: the sum is anchored on the first row, so every push
+        must carry the whole series to share that baseline. Returns the rows pushed."""
+        rows, hourly = series_from_frames(frames_path, self.spread)
+        self.push_rows(rows, timeout=timeout, hourly=hourly)
+        return rows
 
     def clear(self, timeout=15):
         """Delete the statistic on Home Assistant (used before a clean re-import)."""
@@ -332,9 +472,7 @@ class HAStats:
 
     def backfill(self, frames_path, timeout=30):
         """Replay every reading in frames.jsonl into statistics. Returns the rows pushed."""
-        rows = index_series_from_frames(frames_path)
-        self.push_rows(rows, timeout=timeout)
-        return rows
+        return self.push_frames(frames_path, timeout=timeout)
 
 
 def _main():
@@ -359,14 +497,15 @@ def _main():
 
     c = cyble2mqtt.config()
     frames = os.path.join(args.data or c["data"], "frames.jsonl")
-    rows = index_series_from_frames(frames)
-    if not rows:
-        sys.exit(f"no readings found in {frames} (family-B meters send no clear reading)")
-    log.info("%d daily readings, %s to %s", len(rows), rows[0][0].date(), rows[-1][0].date())
-
     spread = c.get("ha_spread") if args.spread is None else args.spread
+    rows, hourly = series_from_frames(frames, spread)
+    if not rows:
+        sys.exit(f"no readings found in {frames}")
+    log.info("%d %s rows, %s to %s", len(rows), "hourly" if hourly else "daily", rows[0][0].date(), rows[-1][0].date())
+
     sid = c.get("ha_statistic") or statistic_id(c["meter"])
-    msg = build_import_message(c["meter"], rows, c.get("ha_unit") or "L", statistic=sid, spread=spread)
+    msg = build_import_message(c["meter"], rows, c.get("ha_unit") or "L", statistic=sid, spread=spread,
+                               hourly=hourly)
     if args.dry_run:
         print(json.dumps(msg, indent=2))
         return
@@ -377,7 +516,7 @@ def _main():
                  {"type": "recorder/clear_statistics", "statistic_ids": [sid]}, timeout=30)
         log.info("cleared statistic %s", sid)
     _ws_call(c["ha_url"], c["ha_token"], msg, timeout=30)
-    log.info("pushed %d rows (%d days) to statistic %s", len(msg["stats"]), len(rows), sid)
+    log.info("pushed %d rows to statistic %s", len(msg["stats"]), sid)
 
 
 if __name__ == "__main__":

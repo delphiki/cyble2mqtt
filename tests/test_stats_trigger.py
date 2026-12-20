@@ -34,8 +34,8 @@ class _Stats:
     def __init__(self):
         self.pushes = []
 
-    def push_rows(self, rows):
-        self.pushes.append(rows)
+    def push_frames(self, path):
+        self.pushes.append(path)
 
 
 class StatisticsPush(unittest.TestCase):
@@ -71,6 +71,11 @@ class StatisticsPush(unittest.TestCase):
         self.dec._monthly(record, T0)
         self.assertEqual(self._pushes(), 1)
         self.dec._monthly(record, T0 + 20)                       # the same table again, by the other radio
+        self.assertEqual(self._pushes(), 1)
+
+    def test_family_b_reading_is_pushed(self):
+        rec = homerider.read_family_b(synth.family_b_application())
+        self.dec._family_b_reading(rec, T0, self.ref, has_lora=False)
         self.assertEqual(self._pushes(), 1)
 
     def test_nothing_is_pushed_without_home_assistant(self):
@@ -139,3 +144,57 @@ class MonthlyLoRaFrameIsLogged(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HourlyProfile(unittest.TestCase):
+    """Family B, variant 0: the 24 hourly volumes are published once their lag is known."""
+
+    H = 3600
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        c = {"data": self.dir.name, "input": "", "input_start": "", "meter": synth.METER.hex(), "save_iq": False}
+        self.out = _Output()
+        self.dec = cyble2mqtt.Decoder(c, self.out)
+        self.ref = {"h": {"counter": 10}, "level": 28.2}
+
+    def _send(self, t, index_l, hourly_l=synth.HOURLY_L):
+        rec = homerider.read_family_b(synth.family_b_application(variant=0, index_l=index_l, since_1d_l=10,
+                                                                 since_2d_l=20, hourly_l=hourly_l))
+        self.dec._family_b_reading(rec, t, self.ref, has_lora=False)
+        return [p for topic, p in self.out.sent if topic == "homerider"][-1]
+
+    def _three(self, lag, gap=12 * 3600):
+        used = sum(synth.HOURLY_L[lag:lag + 12])
+        self._send(T0, 1000)
+        self._send(T0 + gap, 1000 + used)
+        return self._send(T0 + 2 * gap, 1000 + used + 50)
+
+    def test_nothing_is_published_before_the_lag_is_known(self):
+        self.assertNotIn("hourly_l", self._send(T0, 1000))
+        self.assertNotIn("hourly_l", self._send(T0 + 12 * self.H, 1100))
+
+    def test_third_transmission_dates_the_profile(self):
+        hr = self._three(lag=11)
+        self.assertEqual(len(hr["hourly_l"]), 24)
+        end = dt.datetime.fromtimestamp(T0 + 24 * self.H - 11 * self.H).astimezone()
+        self.assertEqual(hr["hourly_end"], end.isoformat(timespec="seconds"))
+
+    def test_lag_survives_a_restart_and_a_day_that_tells_nothing(self):
+        self._three(lag=1)
+        again = cyble2mqtt.Decoder(self.dec.c, self.out)
+        self.dec = again
+        hr = self._send(T0 + 60 * self.H, 5000)                  # no neighbours 12 h apart
+        end = dt.datetime.fromtimestamp(T0 + 60 * self.H - self.H).astimezone()
+        self.assertEqual(hr["hourly_end"], end.isoformat(timespec="seconds"))
+
+    def test_transmissions_not_12_hours_apart_teach_nothing(self):
+        self.assertNotIn("hourly_l", self._three(lag=0, gap=24 * 3600))
+
+    def test_a_contradicted_lag_is_forgotten(self):
+        self._three(lag=0)
+        used = sum(synth.HOURLY_L[11:23])
+        hr = self._send(T0 + 36 * self.H, 1000 + sum(synth.HOURLY_L[0:12]) + 50 + used)
+        hr = self._send(T0 + 48 * self.H, 9000)                  # says 11 h where 0 h was learnt
+        self.assertNotIn("hourly_l", hr)

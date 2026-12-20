@@ -3,6 +3,8 @@
 Meters: mode R2, 4.8 kchips/s Manchester (2.4 kbit/s) around 868.09 MHz, 263-byte raw frames.
 Repeaters: same format at 19.2 kchips/s around 868.43-868.56 MHz; they copy the relayed meter's header.
 """
+import math
+
 import numpy as np
 
 import lora
@@ -431,6 +433,10 @@ def read_family_b(app):
         29-31  used since this morning's midnight              -> yesterday_l = bytes 13-15 - this
         32-40  the three days before those (history_l)
     On variant 0 the whole of yesterday is not in the frame: it shows a day later, as day_before_l.
+    Variant 0 holds instead what was used over 24 hours, and how it splits between them:
+        28-31  used over a 24 h window                         -> window_l
+        34-57  one byte per hour of that window, oldest first  -> hourly_l (see hourly_profile)
+    The window does not end at the transmission on every module: see profile_lag().
 
     Worked out from the internal consistency of 18 modules over five days (the two transmissions of
     a day share one midnight reference, 41/41; the references of consecutive days differ by
@@ -452,7 +458,41 @@ def read_family_b(app):
             return None
         rec.update(today_l=today, yesterday_l=since_1d - today,
                    history_l=[int.from_bytes(app[i:i + 3], "little") for i in (32, 35, 38)])
+    elif app[3] == 0:
+        rec["window_l"] = int.from_bytes(app[28:32], "little")
+        hourly = hourly_profile(rec["window_l"], app[34:58])
+        if hourly:
+            rec["hourly_l"] = hourly
     return rec
+
+
+def hourly_profile(window_l, codes):
+    """The litres used in each of the 24 hours of a family-B window, oldest first, or None.
+
+    A byte is the hour's share of the window total on a log scale, share = exp((byte - 254) / 25.5),
+    so about 4 % per step; 0 is an hour without water. None if the shares do not add up to the
+    whole (they do within 3 % on 108 of the 110 frames this was worked out on).
+    """
+    shares = [math.exp((b - 254) / 25.5) if b else 0.0 for b in codes]
+    if window_l and abs(sum(shares) - 1) > 0.1 or not window_l and any(shares):
+        return None
+    return [round(window_l * x, 1) for x in shares]
+
+
+PROFILE_LAGS = (0, 1, 11)   # hours between the end of the 24 h window and the transmission
+
+
+def profile_lag(used_l, hourly_l):
+    """How long before its transmission a family-B profile ends, in hours, or None if it cannot be told.
+
+    Nothing in the frame says it and it differs from one module to the next (0, 1 or 11 h on the ten
+    modules it could be measured on), but it does not change on a module. Three transmissions 12 h
+    apart give it: used_l, what the index gained between the first two, is the sum of the 12 hours
+    of the third one's profile that cover that half-day. None unless exactly one lag fits.
+    """
+    tolerance = max(2.0, 0.03 * used_l)
+    fits = [lag for lag in PROFILE_LAGS if abs(sum(hourly_l[lag:lag + 12]) - used_l) <= tolerance]
+    return fits[0] if len(fits) == 1 else None
 
 
 def decode_monthly(s):
@@ -534,3 +574,24 @@ def decode_from_copies(copies):
         "family_b": family_b,
         "short": short,
     }
+
+
+def track_profile_lag(known, t, index_l, hourly_l):
+    """Feed one transmission (time in seconds, index, profile) to the lag being learnt; returns the lag.
+
+    known is {"seen": [], "lag_h": None} to start with, and is updated in place. The lag is set by
+    the first three transmissions 12 h apart that single one out (see profile_lag) and kept from then
+    on, since most days cannot tell the lags apart; it is dropped if a later day says otherwise.
+    """
+    seen = known["seen"]
+    if len(seen) == 2 and half_day(seen[0][0], seen[1][0]) and half_day(seen[1][0], t):
+        lag = profile_lag(seen[1][1] - seen[0][1], hourly_l)
+        if lag is not None:
+            known["lag_h"] = lag if known["lag_h"] in (None, lag) else None
+    known["seen"] = (seen + [[t, index_l]])[-2:]
+    return known["lag_h"]
+
+
+def half_day(t1, t2):
+    """True if two transmission times (seconds) are the 12 h apart of two in a row."""
+    return abs(t2 - t1 - 12 * 3600) <= 900

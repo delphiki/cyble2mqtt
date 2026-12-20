@@ -196,9 +196,29 @@ class HomeriderFamilyB(unittest.TestCase):
 
     def test_index_and_midnight_references(self):
         app = synth.family_b_application(variant=0, index_l=628305, since_1d_l=141, since_2d_l=235)
-        self.assertEqual(homerider.read_family_b(app),
+        rec = homerider.read_family_b(app)
+        self.assertEqual({k: rec[k] for k in ("variant", "index_l", "since_midnight_1d_l", "since_midnight_2d_l",
+                                              "index_midnight_l", "day_before_l")},
                          {"variant": 0, "index_l": 628305, "since_midnight_1d_l": 141,
                           "since_midnight_2d_l": 235, "index_midnight_l": 628164, "day_before_l": 94})
+
+    def test_variant_0_gives_a_24_hour_total_and_its_hourly_profile(self):
+        rec = homerider.read_family_b(synth.family_b_application(variant=0))
+        self.assertEqual(rec["window_l"], sum(synth.HOURLY_L))
+        self.assertEqual(len(rec["hourly_l"]), 24)
+        for got, sent in zip(rec["hourly_l"], synth.HOURLY_L):   # one byte per hour, log scale: ~2 %
+            self.assertAlmostEqual(got, sent, delta=max(0.5, 0.03 * sent))
+        self.assertEqual(rec["hourly_l"][0], 0)                  # an hour without water is exactly 0
+
+    def test_variant_4_has_no_hourly_profile(self):
+        self.assertNotIn("hourly_l", homerider.read_family_b(synth.family_b_application(variant=4)))
+
+    def test_shares_that_do_not_add_up_are_not_a_profile(self):
+        app = bytearray(synth.family_b_application(variant=0))
+        app[34:58] = bytes([200] * 24)                           # 24 hours at 12 % each
+        rec = homerider.read_family_b(bytes(app))
+        self.assertEqual(rec["index_l"], 2563848)                # the rest of the record still reads
+        self.assertNotIn("hourly_l", rec)
 
     def test_variant_4_also_gives_today_and_yesterday(self):
         app = synth.family_b_application(variant=4, index_l=2563053, since_1d_l=499, since_2d_l=785,
@@ -206,6 +226,19 @@ class HomeriderFamilyB(unittest.TestCase):
         rec = homerider.read_family_b(app)
         self.assertEqual((rec["today_l"], rec["yesterday_l"], rec["day_before_l"]), (229, 270, 286))
         self.assertEqual(rec["history_l"], [207, 185, 501])      # the three days before those
+
+    def test_profile_lag_is_found_from_what_was_used_between_two_transmissions(self):
+        # the profile is the 24 h that end 0, 1 or 11 h before the transmission: what the index gained
+        # between the two transmissions before this one is the sum of 12 of its hours
+        hourly = homerider.read_family_b(synth.family_b_application(variant=0))["hourly_l"]
+        for lag in (0, 1, 11):
+            self.assertEqual(homerider.profile_lag(sum(synth.HOURLY_L[lag:lag + 12]), hourly), lag)
+
+    def test_profile_lag_is_not_guessed(self):
+        hourly = homerider.read_family_b(synth.family_b_application(variant=0))["hourly_l"]
+        self.assertIsNone(homerider.profile_lag(999, hourly))    # matches no window
+        flat = [10.0] * 24
+        self.assertIsNone(homerider.profile_lag(120, flat))      # matches all three: tells nothing
 
     def test_a_family_a_record_is_not_read_as_family_b(self):
         self.assertIsNone(homerider.read_family_b(synth.application_record()))

@@ -449,8 +449,7 @@ class Decoder:
         # Re-push the whole series from frames.jsonl (which already holds the new reading): the sum is
         # anchored on the first reading, so every push must share that baseline to stay consistent.
         try:
-            rows = hastats.index_series_from_frames(os.path.join(self.c["data"], "frames.jsonl"))
-            self.hastats.push_rows(rows)
+            self.hastats.push_frames(os.path.join(self.c["data"], "frames.jsonl"))
             log.info("pushed the index to Home Assistant statistics (%s)", self.hastats.sid)
         except Exception as e:                           # noqa: BLE001
             log.warning("Home Assistant statistics push failed: %s", e)
@@ -620,11 +619,32 @@ class Decoder:
         for key in ("today_l", "yesterday_l", "history_l"):      # variant 4 only
             if key in rec:
                 hr[key] = rec[key]
+        if "hourly_l" in rec:                                    # variant 0 only
+            lag = self._profile_lag(rec, t0)
+            if lag is not None:
+                hr["hourly_l"] = rec["hourly_l"]
+                hr["hourly_end"] = (when - dt.timedelta(hours=lag)).isoformat(timespec="seconds")
         self.out.pub(f"{self.out.base}/homerider", hr)
         self.state["hr"] = hr
         self._save()
         if not has_lora:                             # no LoRa frame: this is the reading
             self._publish_reading(dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
+            self._push_stat_soon()
+
+    def _profile_lag(self, rec, t0):
+        """Hours between the end of this record's hourly profile and its transmission, or None.
+
+        Learnt over the transmissions and kept in the state (see homerider.track_profile_lag).
+        """
+        known = self.state.setdefault("profile", {"seen": [], "lag_h": None})
+        before = known["lag_h"]
+        lag = homerider.track_profile_lag(known, t0, rec["index_l"], rec["hourly_l"])
+        if lag is not None and before is None:
+            log.info("hourly profile: it ends %d h before the transmission on this module", lag)
+        elif lag is None and before is not None:
+            log.warning("hourly profile: a transmission contradicts the lag of %d h learnt so far, "
+                        "forgotten until it is confirmed again", before)
+        return lag
 
     def check(self, force=False):
         """Closes the current transmission after 20 s and updates the "module silent" alert."""

@@ -206,9 +206,19 @@ HA_TOKEN=eyJhbGciOi...
 A statistic `cyble2mqtt:<address>_water` appears; add it to the Energy dashboard (**Settings → Dashboards
 → Energy → Water consumption**) instead of the Index sensor. Consumption then lands on the right day.
 
-These statistics are built from the readings at midnight, so they need a family-A module; a family-B meter
-keeps the plain Index sensor. On a morning when the LoRa frame is missed, the Homerider frame — which carries
+On a family-A module these statistics are built from the readings at midnight, one row per day. On a
+morning when the LoRa frame is missed, the Homerider frame — which carries
 the same reading — supplies the day instead: the sensors are updated and the statistics sent all the same.
+
+A **family-B** meter sends no reading at midnight, so its statistics are hourly instead, built from every
+figure its frames give: the index at each transmission, the midnights the module refers to (each day's
+total is therefore exact and on its own day) and, on the variant that has one, the
+[hourly profile](#is-my-meter-supported) once its lag is known — the Energy dashboard then shows the real
+hours. The module's hours are not the clock's (they start at the minute it transmits), so each is cut at
+the clock hour as if the water had run evenly. Where there is no profile (the other variant, the first
+day and a half, the half-day after the latest transmission on some modules), nothing says when the water
+ran between two figures: it is all put where the stretch ends, or drawn evenly along it with `HA_SPREAD=1`.
+Like the rest of the family-B decoding, this is experimental.
 
 This is entirely opt-in: leave `HA_URL`/`HA_TOKEN` unset and nothing changes — no statistics are written,
 no connection to Home Assistant is made, and the Index sensor keeps working exactly as before.
@@ -254,7 +264,13 @@ There are two families of modules:
   index at yesterday's midnight (`index_midnight_l`) and the consumption of the day before yesterday
   (`day_before_l`). **Consumption yesterday** is only there on one variant of the record (byte 3 = `04`, which
   also gives `today_l` and three more days in `history_l`); on the other variant yesterday's figure is not in
-  the frame and shows a day later as `day_before_l`. This decoding is **experimental**: it rests on the
+  the frame and shows a day later as `day_before_l`. That other variant (byte 3 = `00`) carries instead an
+  **hourly profile**: `hourly_l`, the litres used in each of 24 consecutive hours, oldest first, the last one
+  ending at `hourly_end`. The hours are those of the module's own schedule (a module that transmits at 11:29
+  counts from :29 to :29) and each value is good to about 2 %. The 24 hours end 0, 1 or 11 hours before
+  the transmission depending on the module, and nothing in the frame says which: cyble2mqtt works it out from
+  three transmissions in a row (a day and a half, sometimes more when little water is used) and publishes no
+  profile until then. This decoding is **experimental**: it rests on the
   internal consistency of 18 modules over five days, never on a utility's figures, and the litre is assumed.
   The **Meter mode** sensor shows `Homerider (decoded)`.
 
