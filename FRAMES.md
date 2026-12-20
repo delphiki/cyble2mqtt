@@ -37,7 +37,7 @@ All multi-byte numbers are little-endian; volumes are in litres.
 |---|---|---|
 | LoRa frame | yes, ~24–40 s before each Homerider frame | never |
 | Homerider frame | yes | yes |
-| Transmissions | twice a day, 12 h apart (the author's: 08:55 and 20:55) | twice a day, 12 h apart, at a minute of its own |
+| Transmissions | twice a day, 12 h apart (the author's: 08:55 and 20:55), plus the monthly and configuration frames at other times | twice a day, 12 h apart, at a minute of its own |
 | The reading is | the index **at midnight**, the same in both transmissions of a day | the index **at the moment of transmission** |
 | Yesterday's consumption | yes | variant `04` only; a day late on variant `00` |
 | Hourly detail | no | variant `00`: 24 hourly volumes |
@@ -133,9 +133,12 @@ LoRa frame (record byte *n* = application byte *n* + 30). The low nibble of byte
 
 | Type | Record | Sent |
 |---|---|---|
-| `A` | daily | at every transmission, except those below |
-| `C` | monthly | on the 3rd of the month, then every 4 days, instead of the daily record |
-| `B` | configuration | rarely (seen once in three weeks) |
+| `A` | daily | twice a day, 12 h apart (the author's module: 08:55 and 20:55) |
+| `C` | monthly | on the 3rd of the month, then every 4 days: a transmission of its own, on top of the two daily ones (11:12) |
+| `B` | configuration | rarely, a transmission of its own too (seen once in three weeks, at 07:00) |
+
+Seen on the author's module over December: the monthly frame on the 3rd, 7th, 11th, 15th and 19th, each
+of those days keeping its two daily transmissions.
 
 ### Daily record (type A)
 

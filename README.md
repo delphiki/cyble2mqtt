@@ -52,8 +52,8 @@ block one copy lost to a bit error is taken from the other.
 
 The position of every piece of data, frame by frame and family by family, is in [FRAMES.md](FRAMES.md).
 
-A few times a month the module sends a **monthly frame** instead: the consumption of each day of the
-previous month (see [What shows up in Home Assistant](#what-shows-up-in-home-assistant)).
+A few times a month the module also sends a **monthly frame**, at a time of its own between the two daily
+ones (11:12 on the author's module): the consumption of each day of the previous month (see [What shows up in Home Assistant](#what-shows-up-in-home-assistant)).
 
 ---
 
