@@ -1,3 +1,8 @@
+## 0.12.0
+
+- Home Assistant statistics for family-B modules, hourly
+- read the hourly profile of family-B modules (variant 0)
+
 ## 0.11.0
 
 - tell a whole frame of an unknown length from one cut short
