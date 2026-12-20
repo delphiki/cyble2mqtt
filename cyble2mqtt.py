@@ -131,7 +131,7 @@ class Output:
         a = self.c["meter"]
         return {"identifiers": [f"cyble_{a}"], "name": "Water meter",
                 "manufacturer": "Itron", "model": "Cyble G3-ITR (Homerider)",
-                "serial_number": " ".join([a[0:4], a[4:8], a[8:12]]).upper(), "sw_version": f"cyble2mqtt {VERSION}"}
+                "serial_number": _address(a), "sw_version": f"cyble2mqtt {VERSION}"}
 
     def _entity(self, comp, obj, conf):
         a = self.c["meter"]
@@ -211,6 +211,11 @@ class Output:
 
 
 # --- radio source -----------------------------------------------------------------------------
+def _address(a):
+    """Module address the way it is printed on the label and written in METER: 1234 5678 9ABC."""
+    return " ".join([a[0:4], a[4:8], a[8:12]]).upper()
+
+
 def reader(c, q, stop):
     """Reads IQ blocks (dongle or file) in a separate thread, so no samples are lost while decoding.
     Each block is timestamped (wall clock, or reconstructed for a file)."""
@@ -404,7 +409,10 @@ class Decoder:
         raw, _, _, blocks = res
         h = homerider.read_header(raw)
         if not h or h["meter"] != self.c["meter"]:
-            return                                   # frame from another meter: ignored
+            if h:                                    # tells a wrong METER setting from a module out of range
+                log.debug("frame from another module (%s, %s, %.1f dB): ignored", _address(h["meter"]),
+                          "relayed" if h["relayed"] else "direct", s["level"])
+            return
         self._frame(s, raw, h, blocks)
 
     def _lora(self, s):

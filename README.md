@@ -87,6 +87,9 @@ It's printed on the module's label, after the `5322` manufacturer code:
 5322 12.34.56.78.9A.BC   ->   METER=1234 5678 9ABC
 ```
 
+Nothing received? Run with `LOG_LEVEL=DEBUG` for a day: `frame from another module (…): ignored` lines show
+which modules are in range, so a mistyped address or a meter out of reach can be told apart.
+
 ### 2. Configure
 
 Copy the example and fill in your meter and broker:
@@ -305,7 +308,7 @@ it says `Homerider (decoded)`, see [Encrypted meters (family B)](#encrypted-mete
 | `DISCOVERY_PREFIX` | `homeassistant` | Home Assistant discovery prefix |
 | `SILENCE_MAX_H` | `13` | hours of silence before the "Module silent" alert |
 | `SAVE_IQ` | `0` | `1`: also keep the raw IQ of each frame from the module in `/data/iq/` (grows fast) |
-| `LOG_LEVEL` | `INFO` | `DEBUG` logs every burst and decoding attempt |
+| `LOG_LEVEL` | `INFO` | `DEBUG` logs every burst and decoding attempt, and the address of every other module heard (never published or stored) |
 | `DECODE_WORKERS` | `1` | decoding processes; `0` decodes in the main process (riskier on a slow CPU) |
 | `THRESHOLD_DB` | `6` | burst-detection threshold above the noise floor |
 | `RTL_FREQ`, `RTL_RATE` | `868.0e6`, `2.4e6` | tuning; the band must cover 868.05–868.60 MHz, rate a multiple of 600 kHz |
