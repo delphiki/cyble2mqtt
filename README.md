@@ -165,7 +165,7 @@ A **"Water meter"** device with:
 | **Signal** | level of the direct frame, in dB above the noise floor |
 | **Radio path** | `direct`, `relay` or `direct + relay` |
 | **Transmission counter** | counter that goes up by 1 at each transmission (0–15) |
-| **Frame type** | `daily`, `monthly`, `other` or `damaged`; attributes: raw frames in hex and per-block CRC status |
+| **Frame type** | `daily`, `monthly`, `other`, `damaged`, `incomplete` (cut short) or `unknown` (received whole, but of a length that is not read: worth reporting); attributes: raw frames in hex and per-block CRC status |
 | **Module silent** | a *problem* alert when nothing is received for `SILENCE_MAX_H` hours |
 | **Temperature** | latest water temperature in °C (diagnostic) |
 | **Consumption (last 2 days)** | litres used over the last two days (= index[J] − index[J−2]) (diagnostic) |
@@ -446,8 +446,16 @@ record, and its daily and monthly records are read.
   and each midnight index lies between the indexes transmitted either side of midnight (24/24). On variant
   `00` yesterday's whole consumption is nowhere in the frame (searched at every offset, 36 morning frames).
   Not understood: bytes 16–18 (bytes 13–15 less a small volume), 22–24 (a longer sliding window), 25–27,
-  28–31 and the 22-byte profile at 34–55 of variant `00`. A third kind of module (5 heard) has yet another
-  header and is not read at all.
+  28–31 and the 22-byte profile at 34–55 of variant `00`. The other senders heard (address `18CA…`) are
+  repeaters, not meters: their own frames are not read.
+- **Some modules send a short frame.** 138 payload bytes instead of 234 (length byte `89`, 9 blocks instead
+  of 15): the same daily or monthly record without the 44 application bytes that come before it. Bytes
+  14–17 of the record sit in the header (payload bytes 23, 22, 25, 24) and bytes 18–64 follow in three
+  pairs of blocks, coded like the six of the long frame (`homerider._record()`). Worked out from two
+  frames another user posted, from one module: the parity holds on the four pairs that could be checked,
+  the daily frame gives the `04 00` marker, the hour it was sent at and a plausible index, and the frame
+  of mid-December gives type `C`, month 11 and daily volumes between 1 and 608. Up to 0.10.0 these frames
+  were reported as `incomplete`, as if they had been cut short.
 - **The monthly offset is the month's smallest daily consumption, less one.** Seen on the author's November
   and on two other family-A modules, whose table plus offset equals their own daily "yesterday" figure on
   each of the 5 days that could be compared, and whose smallest stored value is 1.

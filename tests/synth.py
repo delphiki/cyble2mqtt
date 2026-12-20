@@ -36,9 +36,10 @@ def interleave(app):
 
     Each pair of blocks carries 16 application bytes as eight 16-bit words, one word per bit plane:
     the word on the odd bytes, its 16 parity bits (homerider.parity) on the even bytes.
+    A short frame has 48 application bytes (3 pairs of blocks) instead of 96.
     """
-    s = bytearray(192)
-    for i in range(6):
+    s = bytearray(2 * len(app))
+    for i in range(len(app) // 16):
         for plane in range(8):
             word = app[16 * i + 14 - 2 * plane] | app[16 * i + 15 - 2 * plane] << 8
             par = homerider.parity(word)
@@ -73,9 +74,12 @@ def family_b_application(variant=0, index_l=2563848, since_1d_l=499, since_2d_l=
     return bytes(app)
 
 
-def homerider_payload(counter=5, relayed=False, sender=None, lora_frame=None, application=None, **reading):
+def homerider_payload(counter=5, relayed=False, sender=None, lora_frame=None, application=None, short=False,
+                      **reading):
     """234-byte payload: a plausible header, then the coded application record (daily unless given).
-    With application= (see family_b_application) the header carries the family-B markers."""
+    With application= (see family_b_application) the header carries the family-B markers.
+    With short=True, the 138-byte form some modules send: bytes 14..17 of the record in the header
+    (bytes 22..25, swapped two by two) and only bytes 18..64 and the trailer coded after it."""
     rng = np.random.default_rng(counter)
     s = bytearray(rng.integers(0, 256, 42, dtype=np.uint8).tobytes())
     a = METER
@@ -88,6 +92,11 @@ def homerider_payload(counter=5, relayed=False, sender=None, lora_frame=None, ap
     s[23] = (counter << 4) | (0x06 if application else 0x08)
     s[24] = 0x03 if application else 0x33
     s[26:28] = b"\xd5\xab"
+    if short:
+        frame = lora_frame or lora_payload(counter=counter, **reading)
+        s[0] = 0x89
+        s[22:26] = bytes([frame[15], frame[14], frame[17], frame[16]])
+        return bytes(s) + interleave(frame[18:65] + b"\x63")
     return bytes(s) + interleave(application or application_record(counter, lora_frame, **reading))
 
 

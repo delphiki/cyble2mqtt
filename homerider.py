@@ -222,10 +222,15 @@ def read_header(raw):
 def frame_type(s):
     """'daily' for the usual form (daily block of 0-3 codes), otherwise 'other'.
 
+    'incomplete' for a frame cut short, 'unknown' for a whole frame of a length that is not read.
+
     Repeaters copy the whole frame; they only change bytes 4-9 (their address), 20-21 and 36-37.
     """
+    if is_short(s):
+        return "daily" if s[23] & 0x0F == lora.DAILY else "other"
     if len(s) < 234:
-        return "incomplete"
+        # the length byte tells a frame cut short from a whole one of a length never worked out
+        return "unknown" if s and len(s) == s[0] + 1 else "incomplete"
     q = [int(c, 16) for c in s[170:194].hex()]
     return "daily" if sum(v <= 3 for v in q) >= 0.9 * len(q) else "other"
 
@@ -236,7 +241,7 @@ def family(s):
     'A' modules broadcast the reading in clear in a LoRa frame; 'B' modules do not. Told apart by
     the low nibble of byte 23 and byte 24.
     """
-    if len(s) < 25:
+    if len(s) < 25 or is_short(s):                 # a short frame has no family markers
         return None
     nibble, b24 = s[23] & 0x0f, s[24]
     if nibble == 8 and b24 == 0x33:
@@ -359,12 +364,44 @@ def application(s):
     """The 96 application bytes of a Homerider payload (234 bytes, from payload()), or None if cut short."""
     if len(s) < APPLICATION_START + 192:
         return None
-    out = bytearray(96)
-    for pair in range(6):
-        for plane, word in enumerate(_words(s, pair, False)):
-            out[16 * pair + 14 - 2 * plane] = word & 0xFF
-            out[16 * pair + 15 - 2 * plane] = word >> 8
+    return b"".join(_pair_bytes(s, pair) for pair in range(6))
+
+
+# --- The short frame ----------------------------------------------------------------------------
+# Some modules send 138 payload bytes instead of 234 (length byte 0x89 instead of 0xe9, 9 blocks
+# instead of 15): the same record without the 44 application bytes that come before it. Bytes 14..17
+# of the record sit in the header, at bytes 23, 22, 25, 24 (so the low nibble of byte 23 is the
+# record type, where the long frame has its family marker), and bytes 18..65 follow in three pairs
+# of blocks, interleaved and protected exactly like the six of the long frame.
+#
+# Seen on one module, from two frames another user posted: the parity holds on the four pairs that
+# could be checked, a daily frame gives the `04 00` marker and a plausible index, a frame received
+# in December gives type C, month 11 and plausible daily volumes.
+SHORT_LENGTH = APPLICATION_START + 96
+
+
+def is_short(s):
+    """True for the 138-byte form of the frame, received whole."""
+    return len(s) == SHORT_LENGTH and s[0] == SHORT_LENGTH - 1
+
+
+def _pair_bytes(s, pair):
+    """The 16 application bytes carried by one pair of blocks."""
+    out = bytearray(16)
+    for plane, word in enumerate(_words(s, pair, False)):
+        out[14 - 2 * plane] = word & 0xFF
+        out[15 - 2 * plane] = word >> 8
     return bytes(out)
+
+
+def _record(s):
+    """The record of a payload, indexed like the LoRa frame (bytes 14..64 are filled), or None."""
+    if is_short(s):
+        return bytes(14) + bytes([s[23], s[22], s[25], s[24]]) + b"".join(_pair_bytes(s, k) for k in range(3))
+    app = application(s)
+    if app is None or _is_family_b(app):
+        return None
+    return bytes(14) + app[RECORD_OFFSET + 14:RECORD_OFFSET + 65]
 
 
 def decode_daily(s):
@@ -373,10 +410,8 @@ def decode_daily(s):
     None if the frame is cut short or carries another record type. No key is involved: this is an
     interleaving, not a cipher.
     """
-    app = application(s)
-    if app is None or _is_family_b(app):
-        return None
-    return lora.read_record(bytes(14) + app[RECORD_OFFSET + 14:RECORD_OFFSET + 65])
+    p = _record(s)
+    return lora.read_record(p) if p else None
 
 
 def _is_family_b(app):
@@ -422,15 +457,14 @@ def read_family_b(app):
 
 def decode_monthly(s):
     """The monthly record of a Homerider payload: the fields of lora.read_monthly_record(), or None."""
-    app = application(s)
-    if app is None or _is_family_b(app):
-        return None
-    return lora.read_monthly_record(bytes(14) + app[RECORD_OFFSET + 14:RECORD_OFFSET + 65])
+    p = _record(s)
+    return lora.read_monthly_record(p) if p else None
 
 
 # which pair of blocks (0-5) each piece of the daily record comes from: LoRa bytes 18-33, 34-49, 50-65
 _READING_PAIR, _HISTORY_PAIR, _LATEST_PAIR, _COUNTER_PAIR = 3, 4, 5, 2
 _FAMILY_BYTES = (23, 24)
+_SHORT_HEAD = (22, 25)   # short frame: bytes 14..17 of the record, in the header
 
 
 def _pair_ok(p, status, pair):
@@ -440,6 +474,16 @@ def _pair_ok(p, status, pair):
     """
     first = APPLICATION_START + 32 * pair
     return len(p) >= first + 32 and (blocks_ok(status, first, first + 31) or parity_ok(p, pair))
+
+
+def _part_ok(p, status, pair):
+    """Same question for the part of the record that pair (2-5) of a long frame carries.
+
+    A short frame holds pairs 3-5 as its own pairs 0-2 and what it keeps of pair 2 in its header.
+    """
+    if not is_short(p):
+        return len(p) >= APPLICATION_START + 192 and _pair_ok(p, status, pair)
+    return blocks_ok(status, *_SHORT_HEAD) if pair == _COUNTER_PAIR else _pair_ok(p, status, pair - 3)
 
 
 def decode_from_copies(copies):
@@ -454,23 +498,27 @@ def decode_from_copies(copies):
                           the fields held by other blocks are left out if those did not survive
         monthly         : decode_monthly() if all the blocks of the record survived, else None
         family_b        : read_family_b() if the first three pairs of blocks survived, else None
+        short           : True for the 138-byte form of the frame (see is_short)
     The reading decodes as soon as its own blocks are intact, even if an unrelated block is not.
     """
     merged = merge(copies)
     if merged is None:
         return None
     p, s = merged
-    daily = decode_daily(p) if len(p) >= APPLICATION_START + 192 and _pair_ok(p, s, _READING_PAIR) else None
+    short = is_short(p)
+    # the record type of a short frame is in its header: no reading without that block
+    typed = not short or _part_ok(p, s, _COUNTER_PAIR)
+    daily = decode_daily(p) if typed and _part_ok(p, s, _READING_PAIR) else None
     if daily:
         for key, pair in (("counter", _COUNTER_PAIR), ("temperature_history_dc", _HISTORY_PAIR),
                           ("temperature_dc", _LATEST_PAIR)):
-            if not _pair_ok(p, s, pair):
+            if not _part_ok(p, s, pair):
                 del daily[key]
     # the monthly record fills LoRa bytes 14-64: every pair of blocks from the counter's to the last
-    whole = len(p) >= APPLICATION_START + 192 and all(_pair_ok(p, s, pair) for pair in range(_COUNTER_PAIR, 6))
+    whole = all(_part_ok(p, s, pair) for pair in range(_COUNTER_PAIR, 6))
     monthly = decode_monthly(p) if whole else None
     # the family-B record sits in application bytes 0-40: the first three pairs of blocks
-    head = len(p) >= APPLICATION_START + 192 and all(_pair_ok(p, s, pair) for pair in range(3))
+    head = not short and len(p) >= APPLICATION_START + 192 and all(_pair_ok(p, s, pair) for pair in range(3))
     family_b = read_family_b(application(p)) if head else None
     if s.count("x"):
         ftype = "damaged"
@@ -484,4 +532,5 @@ def decode_from_copies(copies):
         "daily": daily,
         "monthly": monthly,
         "family_b": family_b,
+        "short": short,
     }
