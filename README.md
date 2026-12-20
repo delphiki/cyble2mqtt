@@ -169,18 +169,20 @@ A **"Water meter"** device with:
 | **Transmission counter** | counter that goes up by 1 at each transmission (0–15) |
 | **Frame type** | `daily`, `monthly`, `other`, `damaged`, `incomplete` (cut short) or `unknown` (received whole, but of a length that is not read: worth reporting); attributes: raw frames in hex and per-block CRC status |
 | **Module silent** | a *problem* alert when nothing is received for `SILENCE_MAX_H` hours |
-| **Temperature** | latest water temperature in °C (diagnostic) |
+| **Temperature** | latest water temperature in °C; unknown after a day without any water used, when the module has no measurement (diagnostic) |
 | **Consumption (last 2 days)** | litres used over the last two days (= index[J] − index[J−2]) (diagnostic) |
-| **Daily event time** | the time of a daily measurement, ~02:xx (diagnostic) |
+| **Consumption (last 16 days)** | litres used over the 16 days before the index date, a running total (diagnostic) |
 
 These fields were once *hypotheses*; they are confirmed now that the Homerider frame is known to carry the
 very same record as the LoRa frame. What used to be labelled *Night flow* turned out to be the **two-day
 consumption** (yesterday plus the day before, verified to the litre, 19/19). The record also repeats the
 temperature 2, 3 and 4 readings later; that history is published as `temperature_history_c` in the reading
-payload. (The entity ids keep the historical `guess_` prefix so Home Assistant history is preserved across
-the rename.) One more diagnostic, **Index (Homerider)**, is decoded straight from the Homerider frame and
+payload. What used to be **Daily event time** was a wrong guess as well: those two bytes are the **16-day
+consumption** (the sum of the 16 daily consumptions, 24 days of 24), and the old entity is removed from Home
+Assistant at start-up. (The first two entity ids keep the historical `guess_` prefix so Home Assistant
+history is preserved across the rename.) One more diagnostic, **Index (Homerider)**, is decoded straight from the Homerider frame and
 disabled by default — on a family-A meter it is a live cross-check of **Index** against LoRa; on a family-B
-meter **Index** itself comes from it. The temperature, two-day consumption and daily event time above exist
+meter **Index** itself comes from it. The temperature, two-day and 16-day consumptions above exist
 on family A only.
 
 **The monthly frame.** On the 3rd of each month, then every 4 days, the module sends another frame: the
@@ -416,8 +418,8 @@ each reproducible from `frames.jsonl`:
   (Byte 20 of the record is `04` on every daily record; byte 21 is a flag — `20` on some modules, `00` on
   others — not a constant.)
 
-  So the 32-bit index, yesterday's consumption, the 2-day consumption, the temperatures and the daily-event
-  time are all there, and one parser (`lora.read_record()`) reads both frames. Checked on three weeks of the
+  So the 32-bit index, yesterday's consumption, the 2-day and 16-day consumptions and the temperatures
+  are all there, and one parser (`lora.read_record()`) reads both frames. Checked on three weeks of the
   author's frames: the record equals the LoRa bytes on every transmission received both ways (26/26, 51 bytes
   each).
 - **The parity is a real error-correcting code.** It is linear, 16 parity bits per 16-bit word, with minimum

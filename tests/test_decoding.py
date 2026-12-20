@@ -394,7 +394,7 @@ class LoRaFrame(unittest.TestCase):
         rd = lora.read_reading(synth.lora_payload(hour=20))
         self.assertEqual(rd, {"meter": synth.METER.hex(), "counter": 5, "index_l": synth.INDEX_L,
                               "hour": 20, "yesterday_l": synth.YESTERDAY_L,
-                              "consumption_2d_l": synth.CONSUMPTION_2D, "night_time_s": synth.NIGHT_TIME_S,
+                              "consumption_2d_l": synth.CONSUMPTION_2D, "consumption_16d_l": synth.CONSUMPTION_16D,
                               "temperature_dc": synth.TEMP_DC,
                               "temperature_history_dc": list(synth.TEMP_HISTORY_DC)})
 
@@ -404,6 +404,14 @@ class LoRaFrame(unittest.TestCase):
         p[56], p[38] = 111, 99
         rd = lora.read_reading(bytes(p))
         self.assertEqual((rd["temperature_dc"], rd["temperature_history_dc"][0]), (111, 99))
+
+    def test_a_day_without_water_has_no_temperature(self):
+        # the module then stores 213 instead of a measurement, and so do the older readings later on
+        p = bytearray(synth.lora_payload())
+        p[56], p[39] = 213, 213
+        rd = lora.read_reading(bytes(p))
+        self.assertIsNone(rd["temperature_dc"])
+        self.assertEqual(rd["temperature_history_dc"], [synth.TEMP_HISTORY_DC[0], None, synth.TEMP_HISTORY_DC[2]])
 
     def test_other_frame_type_has_no_reading(self):
         p = bytearray(synth.lora_payload())
@@ -519,6 +527,8 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(reading["index_time"], "2026-01-15T00:00:00+01:00")
             self.assertEqual(reading["consumption_2d_l"], synth.CONSUMPTION_2D)
             self.assertEqual(reading["temperature_c"], synth.TEMP_DC / 10)
+            self.assertEqual(reading["consumption_16d_l"], synth.CONSUMPTION_16D)
+            self.assertNotIn("night_time", reading)
             # the Homerider frame alone yields the same absolute index as LoRa
             self.assertNotIn("does not match", log)
             self.assertIn('/homerider {"index_l": %d,' % synth.INDEX_L, log)

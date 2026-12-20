@@ -88,6 +88,11 @@ def config():
 
 
 # --- MQTT -------------------------------------------------------------------------------------
+def _celsius(tenths):
+    """Degrees from the record's tenths; None when the module had no measurement (see lora.read_record)."""
+    return None if tenths is None else round(tenths / 10, 1)
+
+
 class Output:
     """Publishes to MQTT (or to the log when no broker is configured)."""
 
@@ -176,9 +181,12 @@ class Output:
         self._entity("sensor", "guess_flow", {"name": "Consumption (last 2 days)", "state_topic": rd,
                      "value_template": "{{ value_json.consumption_2d_l }}", "unit_of_measurement": "L",
                      "device_class": "water", "entity_category": "diagnostic", "icon": "mdi:water"})
-        self._entity("sensor", "guess_night_time", {"name": "Daily event time", "state_topic": rd,
-                     "value_template": "{{ value_json.night_time }}", "device_class": "timestamp",
-                     "entity_category": "diagnostic"})
+        self._entity("sensor", "consumption_16d", {"name": "Consumption (last 16 days)", "state_topic": rd,
+                     "value_template": "{{ value_json.consumption_16d_l }}", "unit_of_measurement": "L",
+                     "device_class": "water", "entity_category": "diagnostic", "icon": "mdi:water"})
+        # "Daily event time" was a wrong guess too: those bytes are the 16-day consumption above. An
+        # empty retained config removes the entity it had created in Home Assistant.
+        self.pub(f"{self.c['discovery']}/sensor/cyble_{self.c['meter']}/guess_night_time/config", "")
         # The monthly frame: each day of the previous month (see lora.read_monthly_record).
         mo = f"{self.base}/monthly"
         self._entity("sensor", "last_month", {"name": "Consumption last month", "state_topic": mo,
@@ -404,15 +412,14 @@ class Decoder:
             return True                              # another meter: ignored
         when = dt.datetime.fromtimestamp(s["t0"]).astimezone()
         midnight = when.replace(hour=0, minute=0, second=0, microsecond=0)
-        event_time = midnight + dt.timedelta(seconds=min(rd["night_time_s"], 86399))
         reading = {"index_l": rd["index_l"], "index_time": midnight.isoformat(timespec="seconds"),
                    "yesterday_l": rd["yesterday_l"], "received": when.isoformat(timespec="seconds"),
                    "counter": rd["counter"], "level": s["level"], "channel_mhz": round(channel / 1e6, 1),
                    "consumption_2d_l": rd["consumption_2d_l"],
-                   "temperature_c": round(rd["temperature_dc"] / 10, 1),
+                   "consumption_16d_l": rd["consumption_16d_l"],
+                   "temperature_c": _celsius(rd["temperature_dc"]),
                    # the same measurement as it was 2, 3 and 4 readings ago
-                   "temperature_history_c": [round(t / 10, 1) for t in rd["temperature_history_dc"]],
-                   "night_time": event_time.isoformat(timespec="seconds")}
+                   "temperature_history_c": [_celsius(t) for t in rd["temperature_history_dc"]]}
         log.info("LoRa reading from the meter: %s L at %s, %s L the day before",
                  rd["index_l"], reading["index_time"], rd["yesterday_l"])
         with open(os.path.join(self.c["data"], "frames.jsonl"), "a") as f:
@@ -580,18 +587,17 @@ class Decoder:
                 and lora_rd["index_l"] != index_l:
             log.warning("Homerider-decoded index %s L does not match the LoRa index %s L "
                         "(the record layout may differ on this meter)", index_l, lora_rd["index_l"])
-        night = midnight + dt.timedelta(seconds=min(daily["night_time_s"], 86399))
         hr = {"index_l": index_l, "index_time": midnight.isoformat(timespec="seconds"),
               "yesterday_l": daily["yesterday_l"],
               # the day before yesterday, from the 2-day total
               "day_before_l": daily["consumption_2d_l"] - daily["yesterday_l"],
               "consumption_2d_l": daily["consumption_2d_l"],
-              "night_time": night.isoformat(timespec="seconds"),
+              "consumption_16d_l": daily["consumption_16d_l"],
               "received": when.isoformat(timespec="seconds")}
         if "temperature_dc" in daily:                # held by other blocks, which may not have survived
-            hr["temperature_c"] = round(daily["temperature_dc"] / 10, 1)
+            hr["temperature_c"] = _celsius(daily["temperature_dc"])
         if "temperature_history_dc" in daily:
-            hr["temperature_history_c"] = [round(t / 10, 1) for t in daily["temperature_history_dc"]]
+            hr["temperature_history_c"] = [_celsius(t) for t in daily["temperature_history_dc"]]
         self.out.pub(f"{self.out.base}/homerider", hr)
         self.state["hr"] = hr                        # kept separate from the LoRa "reading" state
         self._save()

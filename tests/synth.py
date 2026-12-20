@@ -19,7 +19,7 @@ REPEATER = bytes.fromhex("18ca01020304")       # fictional repeater address
 INDEX_L = 123456                               # fictional reading at midnight
 YESTERDAY_L = 321                              # fictional consumption of the previous day
 CONSUMPTION_2D = 0x1A5                          # fictional 2-day consumption (yesterday + the day before)
-NIGHT_TIME_S = 9600                            # fictional daily event time, seconds after midnight
+CONSUMPTION_16D = 7613                         # fictional consumption of the 16 previous days
 TEMP_DC = 103                                  # fictional latest temperature (0.1 degC)
 TEMP_HISTORY_DC = (108, 100, 97)               # fictional older temperatures: 2, 3 and 4 readings back
 
@@ -153,7 +153,7 @@ def lora_payload(index_l=INDEX_L, yesterday_l=YESTERDAY_L, hour=8, counter=5, me
     p[26] = hour
     p[27:30] = yesterday_l.to_bytes(3, "little")
     p[30:32] = CONSUMPTION_2D.to_bytes(2, "little")
-    p[32:34] = NIGHT_TIME_S.to_bytes(2, "little")
+    p[32:34] = CONSUMPTION_16D.to_bytes(2, "little")
     p[38:41] = bytes(TEMP_HISTORY_DC)              # the older temperatures
     p[56] = TEMP_DC                                # the latest one
     return bytes(p)

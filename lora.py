@@ -191,6 +191,13 @@ def decode(iq_u8, centre_hz, rate):
 DAILY, MONTHLY = 0x0A, 0x0C     # record type, low nibble of byte 14
 
 
+NO_TEMPERATURE = 213            # stored instead of a temperature on a day without any water used
+
+
+def _temperature(byte):
+    return None if byte == NO_TEMPERATURE else byte
+
+
 def read_record(p):
     """Fields of the daily application record, or None if this is another record type.
 
@@ -198,9 +205,11 @@ def read_record(p):
     very bytes (see homerider.application), so both frames go through this one parser.
 
     consumption_2d_l is the two-day consumption (= index[J]-index[J-2]), verified to the litre.
-    night_time_s is a seconds-after-midnight value (~02:xx); what it times is not known.
+    consumption_16d_l is what was used over the 16 days before that midnight, a running total: it
+    equals the sum of the 16 daily consumptions on every day checked (24/24 on the author's meter).
     temperature_dc (byte 56) is the latest temperature, in 0.1 degC; bytes 38, 39 and 40 repeat it
-    2, 3 and 4 readings later (temperature_history_dc), so they lag two days behind byte 56.
+    2, 3 and 4 readings later (temperature_history_dc), so they lag two days behind byte 56. A day
+    on which no water was used has no measurement: the byte is then 213, read as None.
     """
     # Byte 20 is 04 on every daily record seen; byte 21 is a flag (00 on some modules, 20 on others),
     # not a constant. Another record type may hold these values by chance, hence the type check.
@@ -212,9 +221,9 @@ def read_record(p):
         "hour": p[26],
         "yesterday_l": int.from_bytes(p[27:30], "little"),
         "consumption_2d_l": int.from_bytes(p[30:32], "little"),   # yesterday + the day before
-        "night_time_s": int.from_bytes(p[32:34], "little"),       # daily event time, s after midnight
-        "temperature_dc": p[56],
-        "temperature_history_dc": [p[38], p[39], p[40]],
+        "consumption_16d_l": int.from_bytes(p[32:34], "little"),  # the 16 days before this midnight
+        "temperature_dc": _temperature(p[56]),
+        "temperature_history_dc": [_temperature(b) for b in p[38:41]],
     }
 
 
