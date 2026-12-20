@@ -27,7 +27,7 @@ import hastats
 import homerider
 import lora
 
-VERSION = "0.12.1"
+VERSION = "0.13.0"
 NFFT, SEGS = 1024, 32
 BLOCK = NFFT * SEGS                     # samples per block (≈ 14 ms at 2.4 MS/s)
 RTL_SDR_LINES = 8                       # last lines of rtl_sdr kept to explain why it stopped

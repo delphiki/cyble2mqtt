@@ -1,3 +1,7 @@
+## 0.13.0
+
+- log the address of ignored modules at debug level
+
 ## 0.12.1
 
 - log why rtl_sdr stopped
