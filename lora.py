@@ -1,8 +1,8 @@
-"""LoRa frame sent by a Cyble G3-ITR module ~24-40 s before each Homerider transmission.
+"""LoRa frame sent by a Cyble G3-ITR module ~24-47 s before each Homerider transmission.
 
 Radio: LoRa SF12, 125 kHz, sync word 0x12 (private network, not LoRaWAN), explicit header,
-coding rate 4/5, payload CRC, low data rate optimisation. Seen on 867.7 MHz; every EU868 LoRa channel
-(867.1-868.5 MHz) is tried, the one where the preamble stands out is decoded.
+coding rate 4/5, payload CRC, low data rate optimisation. Seen on 867.7 MHz mostly, also on 867.3 and 867.1: every EU868 LoRa
+channel (867.1-868.5 MHz) is tried, the one where the preamble stands out is decoded.
 Payload: 65 bytes, not encrypted. Fields checked against the utility's published readings:
   1-2   manufacturer 53 22 (HRS)
   3-8   module address
@@ -191,6 +191,9 @@ def decode(iq_u8, centre_hz, rate):
 DAILY, MONTHLY = 0x0A, 0x0C     # record type, low nibble of byte 14
 
 
+NO_TEMPERATURE = 213            # stored instead of a temperature on a day without any water used
+
+
 def read_record(p):
     """Fields of the daily application record, or None if this is another record type.
 
@@ -198,22 +201,26 @@ def read_record(p):
     very bytes (see homerider.application), so both frames go through this one parser.
 
     consumption_2d_l is the two-day consumption (= index[J]-index[J-2]), verified to the litre.
-    night_time_s is a seconds-after-midnight value (~02:xx); what it times is not known.
+    consumption_16d_l is what was used over the 16 days before that midnight, a running total: it
+    equals the sum of the 16 daily consumptions on every day checked (24/24 on the author's meter).
     temperature_dc (byte 56) is the latest temperature, in 0.1 degC; bytes 38, 39 and 40 repeat it
-    2, 3 and 4 readings later (temperature_history_dc), so they lag two days behind byte 56.
+    2, 3 and 4 days later (temperature_history_dc), so they lag two days behind byte 56. A day
+    on which no water was used has no measurement: byte 56 is then 213, read as None. With water
+    used, 213 is 21.3 degC. The history is left as sent: nothing tells an older 213 from 21.3 degC.
     """
     # Byte 20 is 04 on every daily record seen; byte 21 is a flag (00 on some modules, 20 on others),
     # not a constant. Another record type may hold these values by chance, hence the type check.
     if p[14] & 0x0F != DAILY or p[20] != 0x04 or p[21] & ~0x20:
         return None
+    yesterday_l = int.from_bytes(p[27:30], "little")
     return {
         "counter": p[14] >> 4,
         "index_l": struct.unpack("<I", p[22:26])[0],
         "hour": p[26],
-        "yesterday_l": int.from_bytes(p[27:30], "little"),
+        "yesterday_l": yesterday_l,
         "consumption_2d_l": int.from_bytes(p[30:32], "little"),   # yesterday + the day before
-        "night_time_s": int.from_bytes(p[32:34], "little"),       # daily event time, s after midnight
-        "temperature_dc": p[56],
+        "consumption_16d_l": int.from_bytes(p[32:34], "little"),  # the 16 days before this midnight
+        "temperature_dc": None if p[56] == NO_TEMPERATURE and not yesterday_l else p[56],
         "temperature_history_dc": [p[38], p[39], p[40]],
     }
 

@@ -394,16 +394,35 @@ class LoRaFrame(unittest.TestCase):
         rd = lora.read_reading(synth.lora_payload(hour=20))
         self.assertEqual(rd, {"meter": synth.METER.hex(), "counter": 5, "index_l": synth.INDEX_L,
                               "hour": 20, "yesterday_l": synth.YESTERDAY_L,
-                              "consumption_2d_l": synth.CONSUMPTION_2D, "night_time_s": synth.NIGHT_TIME_S,
+                              "consumption_2d_l": synth.CONSUMPTION_2D, "consumption_16d_l": synth.CONSUMPTION_16D,
                               "temperature_dc": synth.TEMP_DC,
                               "temperature_history_dc": list(synth.TEMP_HISTORY_DC)})
 
     def test_latest_temperature_is_byte_56(self):
-        # byte 56 is the freshest measurement; bytes 38-40 repeat it 2, 3 and 4 readings later
+        # byte 56 is the freshest measurement; bytes 38-40 repeat it 2, 3 and 4 days later
         p = bytearray(synth.lora_payload())
         p[56], p[38] = 111, 99
         rd = lora.read_reading(bytes(p))
         self.assertEqual((rd["temperature_dc"], rd["temperature_history_dc"][0]), (111, 99))
+
+    def test_a_day_without_water_has_no_temperature(self):
+        # the module then stores 213 instead of a measurement
+        p = bytearray(synth.lora_payload(yesterday_l=0))
+        p[56] = 213
+        self.assertIsNone(lora.read_reading(bytes(p))["temperature_dc"])
+
+    def test_213_on_a_day_with_water_is_a_real_temperature(self):
+        # 21.3 degC is a plausible reading in summer: only a day without water makes it a marker
+        p = bytearray(synth.lora_payload())
+        p[56] = 213
+        self.assertEqual(lora.read_reading(bytes(p))["temperature_dc"], 213)
+
+    def test_the_temperature_history_is_left_as_sent(self):
+        # nothing in the record tells whether an older 213 was a marker or 21.3 degC
+        p = bytearray(synth.lora_payload(yesterday_l=0))
+        p[39] = 213
+        self.assertEqual(lora.read_reading(bytes(p))["temperature_history_dc"],
+                         [synth.TEMP_HISTORY_DC[0], 213, synth.TEMP_HISTORY_DC[2]])
 
     def test_other_frame_type_has_no_reading(self):
         p = bytearray(synth.lora_payload())
@@ -519,6 +538,8 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(reading["index_time"], "2026-01-15T00:00:00+01:00")
             self.assertEqual(reading["consumption_2d_l"], synth.CONSUMPTION_2D)
             self.assertEqual(reading["temperature_c"], synth.TEMP_DC / 10)
+            self.assertEqual(reading["consumption_16d_l"], synth.CONSUMPTION_16D)
+            self.assertNotIn("night_time", reading)
             # the Homerider frame alone yields the same absolute index as LoRa
             self.assertNotIn("does not match", log)
             self.assertIn('/homerider {"index_l": %d,' % synth.INDEX_L, log)

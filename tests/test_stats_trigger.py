@@ -107,6 +107,17 @@ class ReadingWithoutLoRa(unittest.TestCase):
         self.assertEqual((reading["index_l"], reading["yesterday_l"], reading["index_time"]),
                          (synth.INDEX_L, synth.YESTERDAY_L, self.midnight))
         self.assertEqual(reading["temperature_c"], synth.TEMP_DC / 10)
+        self.assertEqual(reading["consumption_16d_l"], synth.CONSUMPTION_16D)
+        self.assertNotIn("night_time", reading)
+
+    def test_a_day_without_water_publishes_no_temperature(self):
+        frame = bytearray(synth.lora_payload(yesterday_l=0))
+        frame[56] = 213
+        daily = homerider.decode_daily(synth.homerider_payload(lora_frame=bytes(frame)))
+        self.dec._homerider_reading(daily, T0, self.ref, has_lora=True)
+        (reading,) = self.out.readings()
+        self.assertIsNone(reading["temperature_c"])
+        self.assertEqual(reading["temperature_history_c"], [t / 10 for t in synth.TEMP_HISTORY_DC])
 
     def test_no_second_reading_when_the_lora_frame_was_received(self):
         self.dec.state["reading"] = {"index_l": synth.INDEX_L, "index_time": self.midnight}
@@ -198,3 +209,26 @@ class HourlyProfile(unittest.TestCase):
         hr = self._send(T0 + 36 * self.H, 1000 + sum(synth.HOURLY_L[0:12]) + 50 + used)
         hr = self._send(T0 + 48 * self.H, 9000)                  # says 11 h where 0 h was learnt
         self.assertNotIn("hourly_l", hr)
+
+
+class Discovery(unittest.TestCase):
+    """The entities announced to Home Assistant."""
+
+    def setUp(self):
+        c = {"prefix": "cyble2mqtt", "meter": synth.METER.hex(), "discovery": "homeassistant", "mqtt_host": ""}
+        self.out = cyble2mqtt.Output(c)
+        self.sent = {}
+        self.out.pub = lambda topic, payload, retain=True: self.sent.__setitem__(topic, payload)
+        self.out.announce()
+
+    def _config(self, obj):
+        return self.sent["homeassistant/sensor/cyble_%s/%s/config" % (synth.METER.hex(), obj)]
+
+    def test_the_sixteen_day_consumption_is_a_sensor_in_litres(self):
+        conf = self._config("consumption_16d")
+        self.assertEqual((conf["unit_of_measurement"], conf["device_class"]), ("L", "water"))
+        self.assertIn("consumption_16d_l", conf["value_template"])
+
+    def test_the_daily_event_time_is_withdrawn(self):
+        # it was never a time: an empty retained config removes the entity from Home Assistant
+        self.assertEqual(self._config("guess_night_time"), "")

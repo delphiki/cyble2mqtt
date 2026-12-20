@@ -35,7 +35,7 @@ All multi-byte numbers are little-endian; volumes are in litres.
 
 | | Family A | Family B |
 |---|---|---|
-| LoRa frame | yes, ~24–40 s before each Homerider frame | never |
+| LoRa frame | yes, ~24–47 s before each Homerider frame | never |
 | Homerider frame | yes | yes |
 | Transmissions | twice a day, 12 h apart (the author's: 08:55 and 20:55), plus the monthly and configuration frames at other times | twice a day, 12 h apart, at a minute of its own |
 | The reading is | the index **at midnight**, the same in both transmissions of a day | the index **at the moment of transmission** |
@@ -51,7 +51,10 @@ family marker.
 
 ### LoRa frame (family A only)
 
-LoRa SF12, 125 kHz, sync word `0x12`, coding rate 4/5, explicit header, payload CRC; seen on 867.7 MHz.
+LoRa SF12, 125 kHz, sync word `0x12`, coding rate 4/5, explicit header, payload CRC. The module
+changes channel: of 33 frames of the author's module in December, 27 came on 867.7 MHz, 4 on 867.3 and 2
+on 867.1. The LoRa frame is not always received: 8 daily transmissions of 42 came without it, and so did
+every monthly and configuration frame of that month (6 of 6), though November's monthly frame had one.
 65 bytes, not encrypted.
 
 | Bytes | Content | Confidence | |
@@ -134,7 +137,7 @@ LoRa frame (record byte *n* = application byte *n* + 30). The low nibble of byte
 | Type | Record | Sent |
 |---|---|---|
 | `A` | daily | twice a day, 12 h apart (the author's module: 08:55 and 20:55) |
-| `C` | monthly | on the 3rd of the month, then every 4 days: a transmission of its own, on top of the two daily ones (11:12) |
+| `C` | monthly | on the 3rd of the month, then every 4 days: a transmission of its own, on top of the two daily ones, at a time that changes with the month (07:15 in November, 11:12 in December) |
 | `B` | configuration | rarely, a transmission of its own too (seen once in three weeks, at 07:00) |
 
 Seen on the author's module over December: the monthly frame on the 3rd, 7th, 11th, 15th and 19th, each
@@ -142,7 +145,8 @@ of those days keeping its two daily transmissions.
 
 ### Daily record (type A)
 
-Frozen at midnight: the two transmissions of a day carry the same values.
+Frozen at midnight: the two transmissions of a day carry the same values, except bit 4 of byte 63
+(5 days of 21).
 
 | Bytes | Content | Confidence | |
 |---|---|---|---|
@@ -159,20 +163,20 @@ Frozen at midnight: the two transmissions of a day carry the same values.
 | 26 | hour of the transmission (8 or 20) | verified | read |
 | 27–29 | **consumption of the previous day** | verified | read: Consumption yesterday |
 | 30–31 | consumption of the last two days | verified | read |
-| 32–33 | a time of the night, in seconds after midnight (02:05–02:50) | unknown what it times | read: Daily event time |
+| 32–33 | consumption of the last 16 days, a running total | verified (the sum of the 16 daily consumptions, 24 days of 24 on the author's module) | read: Consumption (last 16 days) |
 | 34–37 | zeros | | – |
-| 38, 39, 40 | byte 56 as it was 2, 3 and 4 readings earlier | consistent | read |
+| 38, 39, 40 | byte 56 as it was 2, 3 and 4 days earlier | consistent (22 of 22, 21 of 21, 20 of 20) | read |
 | 41–46 | zeros | | – |
-| 47–50 | at most one of the four is not zero: a **volume**, coded like the hours of family B against the consumption of the previous day (`litres = yesterday × exp((byte − 254) / 25.5)`) | consistent (a whole number of litres 12 times of 12, on 5 modules); what the position stands for is unknown | – |
+| 47–50 | mostly zeros; a byte that is not zero is a small **volume**, coded like the hours of family B against the consumption of the previous day (`litres = yesterday × exp((byte − 254) / 25.5)`). The fourth byte is `01` on a day without any water used. Bytes 53–56 of family B, variant `04`, are the same field | consistent (a whole number of litres 12 times of 12, on 5 modules); what the position stands for is unknown (a slot of the night?) | – |
 | 51 | `ff`, or a number that grows by one a day | likely: days since an event | – |
 | 52 | 41–212 on the author's module | unknown | – |
 | 53 | `00` | | – |
 | 54 | high nibble 0–3 | unknown | – |
 | 55 | 2–13 | unknown | – |
-| 56 | temperature, in 0.1 °C | likely (plausible values, never compared with a thermometer) | read: Temperature |
+| 56 | temperature, in 0.1 °C; `213` on a day without any water used: no measurement (so is byte 55 that day, and byte 52 is `0`). With water used, `213` is read as 21.3 °C | likely (plausible values, never compared with a thermometer); the `213` seen on one such day | read: Temperature |
 | 57–58 | zeros | | – |
 | 59–62 | eight nibbles that move together | unknown | – |
-| 63 | `a3` or `b3` | unknown | – |
+| 63 | `a3` or `b3`; bit 4 is the only one that may differ between the morning and the evening of a day | unknown | – |
 | 64 | `fe` | constant | – |
 
 There is no hourly profile in this record.
@@ -223,7 +227,7 @@ Positions are those of the application bytes.
 | 7–10 | both | **index at the moment of transmission** | consistent | read: Index |
 | 11–12 | `00` | the module's clock: time since midnight, in units of 900/512 s (it runs 1 to 6 minutes late) | consistent | – |
 | 13–15 | both | used since the midnight that started yesterday | consistent | read |
-| 16–18 | both | used since about 03:00 yesterday | likely | – |
+| 16–18 | both | the count of bytes 13–15 over a day that turns at about 03:00 instead of midnight: used since that hour yesterday or, in a frame sent before that hour, the day before (between 02:49 and 03:40 on variant `00`, between 04:13 and 04:51 on variant `04`) | likely (never above bytes 19–21, 147 of 147; above bytes 13–15 on the 30 frames sent before that hour) | – |
 | 19–21 | both | used since the midnight before that | consistent | read |
 | 22–24 | both | used since the midnight 16 days back | consistent (against the history frame, 6 of 6) | – |
 | 25–27 | both | decreases slowly | unknown | – |
@@ -238,8 +242,8 @@ Positions are those of the application bytes.
 | 60–62 | both | a counter that grows with consumption (one unit per 34–62 L) | unknown | – |
 | 63–65 | both | a counter that grows with consumption, up to about 9.6 a day | unknown | – |
 | 67–69 | both | constant on a given module | unknown | – |
-| 70, 71, 73 | both | unrelated to consumption | unknown | – |
-| 72 | both | temperature, in 0.1 °C | likely | – |
+| 70, 71, 73 | both | unrelated to consumption; on a day without any water used bytes 70 and 71 are `213` and byte 73 is `0` | unknown | – |
+| 72 | both | temperature, in 0.1 °C; `213` on a day without any water used | likely; the `213` seen on one such day | – |
 | 80, 81 | both | byte 80 never above byte 81 | unknown, a minimum and a maximum | – |
 | 82–90 | both | 18 digits (0–6), reset on the 1st of the month | unknown | – |
 | 91–93 | both | a counter that decreases, reset on the 1st of the month | unknown | – |
