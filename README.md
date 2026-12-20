@@ -72,6 +72,8 @@ sudo rmmod dvb_usb_rtl28xxu 2>/dev/null || true
 ```
 
 The dongle can only be used by one program at a time — stop any other capture (rtl_433, etc.) first.
+If the container restarts with `rtl_sdr stopped (exit code …)` in its log, the dongle was unplugged, lost power,
+or was taken by another program: the message carries what `rtl_sdr` said before stopping.
 
 ---
 
