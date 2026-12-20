@@ -240,6 +240,84 @@ class HomeriderFamilyB(unittest.TestCase):
         self.assertIsNone(info["family_b"])
 
 
+class HomeriderShortFrame(unittest.TestCase):
+    """Some modules send a 138-byte frame: the same record, without the 44 leading application bytes.
+
+    Bytes 14..17 of the record travel in the header (bytes 22..25) and bytes 18..64 in three pairs
+    of blocks instead of six.
+    """
+
+    def test_whole_short_frame_is_not_incomplete(self):
+        p = synth.homerider_payload(counter=11, short=True)
+        self.assertEqual(len(p), 138)
+        self.assertEqual(homerider.frame_type(p), "daily")
+        self.assertEqual(homerider.frame_type(p[:100]), "incomplete")      # a frame really cut short
+
+    def test_daily_record_is_the_lora_record(self):
+        p = synth.homerider_payload(counter=11, short=True, index_l=413881, yesterday_l=566, hour=19)
+        expected = lora.read_reading(synth.lora_payload(counter=11, index_l=413881, yesterday_l=566, hour=19))
+        del expected["meter"]
+        self.assertEqual(homerider.decode_daily(p), expected)
+        info = homerider.decode_from_copies([(p, "v" * 9)])
+        self.assertEqual(info["daily"], expected)
+        self.assertEqual(info["frame_type"], "daily")
+        self.assertIsNone(info["family_b"])
+
+    def test_monthly_record_is_the_lora_record(self):
+        frame = synth.lora_monthly_payload(month=11, offset_l=105, counter=15)
+        p = synth.homerider_payload(counter=15, short=True, lora_frame=frame)
+        info = homerider.decode_from_copies([(p, "v" * 9)])
+        self.assertEqual(info["monthly"], lora.read_monthly_record(frame))
+        self.assertEqual(info["frame_type"], "monthly")
+        self.assertIsNone(info["daily"])
+
+    def test_record_of_another_type_is_neither(self):
+        frame = bytearray(synth.lora_payload(counter=11))
+        frame[14] = 0xBB
+        p = synth.homerider_payload(counter=11, short=True, lora_frame=bytes(frame))
+        info = homerider.decode_from_copies([(p, "v" * 9)])
+        self.assertEqual((info["daily"], info["monthly"], info["frame_type"]), (None, None, "other"))
+
+    @staticmethod
+    def _damage(p, block):
+        p = bytearray(p)
+        start = 10 + 16 * (block - 1)
+        p[start + 3] ^= 0x10                    # one bit: the block CRC and the parity both fail
+        s = list("v" * 9)
+        s[block] = "x"
+        return bytes(p), "".join(s)
+
+    def test_no_reading_when_its_blocks_are_lost(self):
+        good = synth.homerider_payload(counter=11, short=True)
+        info = homerider.decode_from_copies([self._damage(good, 3)])
+        self.assertIsNone(info["daily"])
+        self.assertEqual(info["frame_type"], "damaged")
+
+    def test_no_reading_when_the_header_block_of_the_record_is_lost(self):
+        # bytes 22..25 hold the record type: without them the record cannot be told apart
+        good = synth.homerider_payload(counter=11, short=True)
+        self.assertIsNone(homerider.decode_from_copies([self._damage(good, 1)])["daily"])
+
+    def test_a_lost_temperature_block_only_costs_the_temperature(self):
+        good = synth.homerider_payload(counter=11, short=True)
+        daily = homerider.decode_from_copies([self._damage(good, 7)])["daily"]
+        self.assertEqual(daily["index_l"], synth.INDEX_L)
+        self.assertNotIn("temperature_dc", daily)
+        self.assertEqual(daily["temperature_history_dc"], list(synth.TEMP_HISTORY_DC))
+
+    def test_no_monthly_table_when_one_of_its_blocks_is_lost(self):
+        frame = synth.lora_monthly_payload(month=11, offset_l=105, counter=15)
+        good = synth.homerider_payload(counter=15, short=True, lora_frame=frame)
+        self.assertIsNone(homerider.decode_from_copies([self._damage(good, 6)])["monthly"])
+
+    def test_raw_frame_round_trip(self):
+        p = synth.homerider_payload(counter=11, short=True)
+        raw = synth.homerider_raw(p)
+        self.assertEqual(len(raw), homerider.raw_length(raw[0]))
+        self.assertEqual(homerider.payload(raw), p)
+        self.assertEqual(homerider.read_header(raw)["counter"], 11)
+
+
 class HomeriderRadio(unittest.TestCase):
     def test_direct_frame(self):
         raw = synth.homerider_raw(synth.homerider_payload())
@@ -449,6 +527,28 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(hr["index_midnight_time"], "2026-11-26T00:00:00+01:00")
             self.assertEqual((hr["today_l"], hr["yesterday_l"], hr["day_before_l"]), (229, 270, 286))
             self.assertIn(" MQTT cyble2mqtt/123456789abc/reading ", log)   # no LoRa: this is the reading
+
+    def test_replay_of_a_short_frame(self):
+        payload = synth.homerider_payload(counter=11, short=True, index_l=413881, yesterday_l=566)
+        parts = [synth.noise_cu8(1.5, seed=40),
+                 synth.fsk_iq(synth.homerider_raw(payload), 4800, 90e3, 5e3, seed=41),
+                 synth.noise_cu8(1.5, seed=42)]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "replay.cu8")
+            np.concatenate(parts).tofile(path)
+            env = dict(os.environ, METER="5322 12.34.56.78.9A.BC", INPUT=path, INPUT_START="2026-12-19T19:28:00",
+                       DATA_DIR=os.path.join(d, "data"), MQTT_HOST="", TZ="Europe/Paris", DECODE_WORKERS="1")
+            out = subprocess.run([sys.executable, APP], env=env, capture_output=True, text=True, timeout=int(os.environ.get("TEST_TIMEOUT", 600)))
+            log = out.stdout + out.stderr
+            self.assertEqual(out.returncode, 0, log)
+            with open(os.path.join(d, "data", "state.json")) as fh:
+                state = json.load(fh)
+            self.assertEqual(state["published"]["frame_type"], "daily")
+            self.assertEqual(state["published"]["meter_mode"], "Homerider (decoded)")
+            self.assertEqual(state["hr"]["index_l"], 413881)
+            self.assertEqual(state["hr"]["index_time"], "2026-12-19T00:00:00+01:00")
+            self.assertEqual(state["reading_published"]["yesterday_l"], 566)   # no LoRa: this is the reading
+            self.assertIn(" MQTT cyble2mqtt/123456789abc/reading ", log)
 
 
 if __name__ == "__main__":

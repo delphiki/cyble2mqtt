@@ -520,6 +520,8 @@ class Decoder:
         if fam is None and has_lora:
             fam = "A"
         mode = {"A": "LoRa (clear)", "B": "Homerider (decoded)"}.get(fam, "unknown")
+        if fam is None and info["short"] and (info["daily"] or info["monthly"]):
+            mode = "Homerider (decoded)"                 # a short frame has no family marker
         when = dt.datetime.fromtimestamp(e["t0"]).astimezone().isoformat(timespec="seconds")
         state = {"last_transmission": when, "signal": d["level"] if d else None,
                  "signal_relay": r["level"] if r else None, "transmission_counter": ref["h"]["counter"],

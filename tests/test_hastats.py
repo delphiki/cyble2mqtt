@@ -95,6 +95,9 @@ class SeriesAndMessage(unittest.TestCase):
             for t, kind, value in rows:
                 if kind == "reading":
                     row = {"path": "lora", "hex": synth.lora_payload(index_l=value).hex()}
+                elif kind == "reading-hr-short":
+                    raw = synth.homerider_raw(synth.homerider_payload(index_l=value, short=True))
+                    row = {"path": "direct", "hex": raw.hex(), "blocks": "v" * 9}
                 elif kind in ("reading-hr", "reading-hr-damaged"):
                     raw = bytearray(synth.homerider_raw(synth.homerider_payload(index_l=value)))
                     blocks = "v" * 15
@@ -165,6 +168,10 @@ class SeriesAndMessage(unittest.TestCase):
         got = self._series([("2026-12-18T08:54:00+01:00", "reading", 564636),
                             ("2026-12-19T08:55:19+01:00", "reading-hr-damaged", 564991)])
         self.assertEqual(got, {"2026-12-18": 564636})
+
+    def test_short_homerider_frame_gives_the_day(self):
+        got = self._series([("2026-12-19T19:28:56+01:00", "reading-hr-short", 413881)])
+        self.assertEqual(got, {"2026-12-19": 413881})
 
     def test_series_missing_file(self):
         self.assertEqual(hastats.index_series_from_frames("/nonexistent/frames.jsonl"), [])
