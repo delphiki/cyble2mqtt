@@ -449,8 +449,7 @@ class Decoder:
         # Re-push the whole series from frames.jsonl (which already holds the new reading): the sum is
         # anchored on the first reading, so every push must share that baseline to stay consistent.
         try:
-            rows = hastats.index_series_from_frames(os.path.join(self.c["data"], "frames.jsonl"))
-            self.hastats.push_rows(rows)
+            self.hastats.push_frames(os.path.join(self.c["data"], "frames.jsonl"))
             log.info("pushed the index to Home Assistant statistics (%s)", self.hastats.sid)
         except Exception as e:                           # noqa: BLE001
             log.warning("Home Assistant statistics push failed: %s", e)
@@ -630,27 +629,22 @@ class Decoder:
         self._save()
         if not has_lora:                             # no LoRa frame: this is the reading
             self._publish_reading(dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
+            self._push_stat_soon()
 
     def _profile_lag(self, rec, t0):
         """Hours between the end of this record's hourly profile and its transmission, or None.
 
-        Learnt from three transmissions 12 h apart (see homerider.profile_lag) and kept from then on:
-        most days cannot tell the lags apart. Forgotten if a later day contradicts it.
+        Learnt over the transmissions and kept in the state (see homerider.track_profile_lag).
         """
         known = self.state.setdefault("profile", {"seen": [], "lag_h": None})
-        seen = known["seen"]
-        half_day = lambda a, b: abs(b - a - 12 * 3600) <= 900        # noqa: E731
-        if len(seen) == 2 and half_day(seen[0][0], seen[1][0]) and half_day(seen[1][0], t0):
-            lag = homerider.profile_lag(seen[1][1] - seen[0][1], rec["hourly_l"])
-            if lag is not None and known["lag_h"] is None:
-                log.info("hourly profile: it ends %d h before the transmission on this module", lag)
-                known["lag_h"] = lag
-            elif lag is not None and lag != known["lag_h"]:
-                log.warning("hourly profile: lag of %d h where %d h was learnt, forgotten until it is "
-                            "confirmed again", lag, known["lag_h"])
-                known["lag_h"] = None
-        known["seen"] = (seen + [[t0, rec["index_l"]]])[-2:]
-        return known["lag_h"]
+        before = known["lag_h"]
+        lag = homerider.track_profile_lag(known, t0, rec["index_l"], rec["hourly_l"])
+        if lag is not None and before is None:
+            log.info("hourly profile: it ends %d h before the transmission on this module", lag)
+        elif lag is None and before is not None:
+            log.warning("hourly profile: a transmission contradicts the lag of %d h learnt so far, "
+                        "forgotten until it is confirmed again", before)
+        return lag
 
     def check(self, force=False):
         """Closes the current transmission after 20 s and updates the "module silent" alert."""

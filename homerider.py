@@ -574,3 +574,24 @@ def decode_from_copies(copies):
         "family_b": family_b,
         "short": short,
     }
+
+
+def track_profile_lag(known, t, index_l, hourly_l):
+    """Feed one transmission (time in seconds, index, profile) to the lag being learnt; returns the lag.
+
+    known is {"seen": [], "lag_h": None} to start with, and is updated in place. The lag is set by
+    the first three transmissions 12 h apart that single one out (see profile_lag) and kept from then
+    on, since most days cannot tell the lags apart; it is dropped if a later day says otherwise.
+    """
+    seen = known["seen"]
+    if len(seen) == 2 and half_day(seen[0][0], seen[1][0]) and half_day(seen[1][0], t):
+        lag = profile_lag(seen[1][1] - seen[0][1], hourly_l)
+        if lag is not None:
+            known["lag_h"] = lag if known["lag_h"] in (None, lag) else None
+    known["seen"] = (seen + [[t, index_l]])[-2:]
+    return known["lag_h"]
+
+
+def half_day(t1, t2):
+    """True if two transmission times (seconds) are the 12 h apart of two in a row."""
+    return abs(t2 - t1 - 12 * 3600) <= 900

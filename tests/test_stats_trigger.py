@@ -34,8 +34,8 @@ class _Stats:
     def __init__(self):
         self.pushes = []
 
-    def push_rows(self, rows):
-        self.pushes.append(rows)
+    def push_frames(self, path):
+        self.pushes.append(path)
 
 
 class StatisticsPush(unittest.TestCase):
@@ -71,6 +71,11 @@ class StatisticsPush(unittest.TestCase):
         self.dec._monthly(record, T0)
         self.assertEqual(self._pushes(), 1)
         self.dec._monthly(record, T0 + 20)                       # the same table again, by the other radio
+        self.assertEqual(self._pushes(), 1)
+
+    def test_family_b_reading_is_pushed(self):
+        rec = homerider.read_family_b(synth.family_b_application())
+        self.dec._family_b_reading(rec, T0, self.ref, has_lora=False)
         self.assertEqual(self._pushes(), 1)
 
     def test_nothing_is_pushed_without_home_assistant(self):

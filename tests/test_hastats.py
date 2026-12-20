@@ -228,6 +228,115 @@ class SeriesAndMessage(unittest.TestCase):
         self.assertLessEqual(deltas, {18.791, 18.792})
 
 
+class FamilyBSeries(unittest.TestCase):
+    """A module that sends no LoRa frame: its statistics come from the index it sends twice a day,
+    the midnights it refers to and, on variant 0, its hourly profile."""
+
+    BASE = 700000
+    START = dt.datetime.fromisoformat("2026-12-01T00:00:00+01:00")
+
+    def _index(self, when):
+        """Fictional meter: every day uses synth.HOURLY_L, hour by hour, evenly within the hour."""
+        hours = (when - self.START).total_seconds() / 3600
+        whole = int(hours)
+        used = sum(synth.HOURLY_L) * (whole // 24) + sum(synth.HOURLY_L[:whole % 24])
+        return self.BASE + used + synth.HOURLY_L[whole % 24] * (hours - whole)
+
+    def _file(self, times, lag=0, variant=0):
+        fd, path = tempfile.mkstemp(suffix=".jsonl")
+        self.addCleanup(os.unlink, path)
+        with os.fdopen(fd, "w") as f:
+            for t in times:
+                when = dt.datetime.fromisoformat(t)
+                day = when.replace(hour=0, minute=0, second=0, microsecond=0)
+                index = round(self._index(when))
+                end = when - dt.timedelta(hours=lag)
+                hourly = [round(self._index(end - dt.timedelta(hours=23 - k)) - self._index(end - dt.timedelta(hours=24 - k)))
+                          for k in range(24)]
+                app = synth.family_b_application(
+                    variant=variant, index_l=index, hourly_l=hourly,
+                    since_1d_l=index - round(self._index(day - dt.timedelta(days=1))),
+                    since_2d_l=index - round(self._index(day - dt.timedelta(days=2))),
+                    today_l=index - round(self._index(day)))
+                raw = synth.homerider_raw(synth.homerider_payload(application=app))
+                for path_, delay in (("direct", 0), ("relay", 4)):       # heard twice, like a real one
+                    f.write(json.dumps({"t": (when + dt.timedelta(seconds=delay)).isoformat(), "path": path_,
+                                        "hex": raw.hex(), "blocks": "v" * 15}) + "\n")
+        return path
+
+    def _sums(self, times, spread=False, **kw):
+        rows, hourly = hastats.series_from_frames(self._file(times, **kw), spread=spread)
+        self.assertTrue(hourly)
+        return {t.isoformat(): v for t, v in rows}
+
+    TIMES = [f"2026-12-{d:02d}T{h}:00:00+01:00" for d in (10, 11, 12) for h in ("08", "20")]
+
+    def test_family_a_series_is_unchanged(self):
+        fd, path = tempfile.mkstemp(suffix=".jsonl")
+        self.addCleanup(os.unlink, path)
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps({"t": "2026-11-27T08:55:00+01:00", "path": "lora",
+                                "hex": synth.lora_payload(index_l=554447).hex()}) + "\n")
+        rows, hourly = hastats.series_from_frames(path)
+        self.assertFalse(hourly)
+        self.assertEqual([v for _, v in rows], [554447])
+
+    def test_each_transmission_is_counted_once(self):
+        got = self._sums(self.TIMES, variant=4)
+        self.assertEqual(got["2026-12-10T08:00:00+01:00"], round(self._index(dt.datetime.fromisoformat(self.TIMES[0]))))
+
+    def test_midnights_put_each_day_on_its_own_day(self):
+        got = self._sums(self.TIMES, variant=4)
+        for day in ("09", "10", "11", "12"):                     # the midnights the frames refer to
+            m = dt.datetime.fromisoformat(f"2026-12-{day}T00:00:00+01:00")
+            self.assertEqual(got[m.isoformat()], round(self._index(m)), day)
+        d10 = got["2026-12-11T00:00:00+01:00"] - got["2026-12-10T00:00:00+01:00"]
+        self.assertEqual(d10, sum(synth.HOURLY_L))
+
+    def test_without_a_profile_the_water_lands_where_the_index_was_read(self):
+        got = self._sums(self.TIMES, variant=4)
+        # nothing is known between midnight and the 08:00 transmission: no litre is invented before it
+        self.assertEqual(got["2026-12-11T07:00:00+01:00"], got["2026-12-11T00:00:00+01:00"])
+        self.assertGreater(got["2026-12-11T08:00:00+01:00"], got["2026-12-11T07:00:00+01:00"])
+
+    def test_spread_draws_those_stretches_evenly(self):
+        got = self._sums(self.TIMES, variant=4, spread=True)
+        a, b = got["2026-12-11T00:00:00+01:00"], got["2026-12-11T08:00:00+01:00"]
+        self.assertAlmostEqual(got["2026-12-11T04:00:00+01:00"], (a + b) / 2, places=3)
+
+    def test_the_profile_gives_the_hours(self):
+        for lag in (0, 1, 11):
+            got = self._sums(self.TIMES, lag=lag)
+            # 10 Dec 20:00 -> 11 Dec 20:00 lies between transmissions that a later profile covers
+            for h in range(21, 44):
+                end = dt.datetime.fromisoformat("2026-12-10T00:00:00+01:00") + dt.timedelta(hours=h)
+                used = got[end.isoformat()] - got[(end - dt.timedelta(hours=1)).isoformat()]
+                sent = synth.HOURLY_L[(h - 1) % 24]
+                self.assertAlmostEqual(used, sent, delta=max(1.0, 0.05 * sent), msg=(lag, h))
+
+    def test_the_profile_never_moves_the_readings(self):
+        got = self._sums(self.TIMES, lag=11)
+        for t in self.TIMES:                                     # the index sent is the index kept
+            self.assertEqual(got[t], round(self._index(dt.datetime.fromisoformat(t))))
+
+    def test_hours_that_are_not_on_the_clock_are_cut_at_the_clock(self):
+        times = [t.replace(":00:00+", ":30:00+") for t in self.TIMES]
+        got = self._sums(times, lag=0)
+        m = dt.datetime.fromisoformat("2026-12-11T00:00:00+01:00")
+        self.assertEqual(got[m.isoformat()], round(self._index(m)))          # the midnight the module gives
+        # 18:00-19:00 on the 11th: half of two of the module's hours
+        used = got["2026-12-11T19:00:00+01:00"] - got["2026-12-11T18:00:00+01:00"]
+        self.assertAlmostEqual(used, synth.HOURLY_L[18], delta=0.2 * synth.HOURLY_L[18])
+
+    def test_hourly_message(self):
+        rows = [(dt.datetime.fromisoformat("2026-12-11T08:00:00+01:00"), 700100),
+                (dt.datetime.fromisoformat("2026-12-11T09:00:00+01:00"), 700112.5)]
+        stats = hastats.build_import_message("m", rows, hourly=True)["stats"]
+        # a row holds the total at the end of its hour
+        self.assertEqual(stats, [{"start": "2026-12-11T07:00:00+01:00", "state": 700100, "sum": 0},
+                                 {"start": "2026-12-11T08:00:00+01:00", "state": 700112.5, "sum": 12.5}])
+
+
 class WebSocketCall(unittest.TestCase):
     """Drive _ws_call against a tiny in-process Home Assistant WebSocket server."""
 
