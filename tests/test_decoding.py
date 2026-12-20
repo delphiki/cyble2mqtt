@@ -406,12 +406,23 @@ class LoRaFrame(unittest.TestCase):
         self.assertEqual((rd["temperature_dc"], rd["temperature_history_dc"][0]), (111, 99))
 
     def test_a_day_without_water_has_no_temperature(self):
-        # the module then stores 213 instead of a measurement, and so do the older readings later on
+        # the module then stores 213 instead of a measurement
+        p = bytearray(synth.lora_payload(yesterday_l=0))
+        p[56] = 213
+        self.assertIsNone(lora.read_reading(bytes(p))["temperature_dc"])
+
+    def test_213_on_a_day_with_water_is_a_real_temperature(self):
+        # 21.3 degC is a plausible reading in summer: only a day without water makes it a marker
         p = bytearray(synth.lora_payload())
-        p[56], p[39] = 213, 213
-        rd = lora.read_reading(bytes(p))
-        self.assertIsNone(rd["temperature_dc"])
-        self.assertEqual(rd["temperature_history_dc"], [synth.TEMP_HISTORY_DC[0], None, synth.TEMP_HISTORY_DC[2]])
+        p[56] = 213
+        self.assertEqual(lora.read_reading(bytes(p))["temperature_dc"], 213)
+
+    def test_the_temperature_history_is_left_as_sent(self):
+        # nothing in the record tells whether an older 213 was a marker or 21.3 degC
+        p = bytearray(synth.lora_payload(yesterday_l=0))
+        p[39] = 213
+        self.assertEqual(lora.read_reading(bytes(p))["temperature_history_dc"],
+                         [synth.TEMP_HISTORY_DC[0], 213, synth.TEMP_HISTORY_DC[2]])
 
     def test_other_frame_type_has_no_reading(self):
         p = bytearray(synth.lora_payload())

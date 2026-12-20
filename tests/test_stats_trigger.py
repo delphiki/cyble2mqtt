@@ -111,14 +111,13 @@ class ReadingWithoutLoRa(unittest.TestCase):
         self.assertNotIn("night_time", reading)
 
     def test_a_day_without_water_publishes_no_temperature(self):
-        frame = bytearray(synth.lora_payload())
-        frame[56], frame[38] = 213, 213
+        frame = bytearray(synth.lora_payload(yesterday_l=0))
+        frame[56] = 213
         daily = homerider.decode_daily(synth.homerider_payload(lora_frame=bytes(frame)))
         self.dec._homerider_reading(daily, T0, self.ref, has_lora=True)
         (reading,) = self.out.readings()
         self.assertIsNone(reading["temperature_c"])
-        self.assertEqual(reading["temperature_history_c"],
-                         [None] + [t / 10 for t in synth.TEMP_HISTORY_DC[1:]])
+        self.assertEqual(reading["temperature_history_c"], [t / 10 for t in synth.TEMP_HISTORY_DC])
 
     def test_no_second_reading_when_the_lora_frame_was_received(self):
         self.dec.state["reading"] = {"index_l": synth.INDEX_L, "index_time": self.midnight}

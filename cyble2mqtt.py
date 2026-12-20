@@ -419,7 +419,7 @@ class Decoder:
                    "consumption_16d_l": rd["consumption_16d_l"],
                    "temperature_c": _celsius(rd["temperature_dc"]),
                    # the same measurement as it was 2, 3 and 4 readings ago
-                   "temperature_history_c": [_celsius(t) for t in rd["temperature_history_dc"]]}
+                   "temperature_history_c": [round(t / 10, 1) for t in rd["temperature_history_dc"]]}
         log.info("LoRa reading from the meter: %s L at %s, %s L the day before",
                  rd["index_l"], reading["index_time"], rd["yesterday_l"])
         with open(os.path.join(self.c["data"], "frames.jsonl"), "a") as f:
@@ -597,7 +597,7 @@ class Decoder:
         if "temperature_dc" in daily:                # held by other blocks, which may not have survived
             hr["temperature_c"] = _celsius(daily["temperature_dc"])
         if "temperature_history_dc" in daily:
-            hr["temperature_history_c"] = [_celsius(t) for t in daily["temperature_history_dc"]]
+            hr["temperature_history_c"] = [round(t / 10, 1) for t in daily["temperature_history_dc"]]
         self.out.pub(f"{self.out.base}/homerider", hr)
         self.state["hr"] = hr                        # kept separate from the LoRa "reading" state
         self._save()

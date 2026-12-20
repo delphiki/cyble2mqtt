@@ -194,10 +194,6 @@ DAILY, MONTHLY = 0x0A, 0x0C     # record type, low nibble of byte 14
 NO_TEMPERATURE = 213            # stored instead of a temperature on a day without any water used
 
 
-def _temperature(byte):
-    return None if byte == NO_TEMPERATURE else byte
-
-
 def read_record(p):
     """Fields of the daily application record, or None if this is another record type.
 
@@ -209,21 +205,23 @@ def read_record(p):
     equals the sum of the 16 daily consumptions on every day checked (24/24 on the author's meter).
     temperature_dc (byte 56) is the latest temperature, in 0.1 degC; bytes 38, 39 and 40 repeat it
     2, 3 and 4 readings later (temperature_history_dc), so they lag two days behind byte 56. A day
-    on which no water was used has no measurement: the byte is then 213, read as None.
+    on which no water was used has no measurement: byte 56 is then 213, read as None. With water
+    used, 213 is 21.3 degC. The history is left as sent: nothing tells an older 213 from 21.3 degC.
     """
     # Byte 20 is 04 on every daily record seen; byte 21 is a flag (00 on some modules, 20 on others),
     # not a constant. Another record type may hold these values by chance, hence the type check.
     if p[14] & 0x0F != DAILY or p[20] != 0x04 or p[21] & ~0x20:
         return None
+    yesterday_l = int.from_bytes(p[27:30], "little")
     return {
         "counter": p[14] >> 4,
         "index_l": struct.unpack("<I", p[22:26])[0],
         "hour": p[26],
-        "yesterday_l": int.from_bytes(p[27:30], "little"),
+        "yesterday_l": yesterday_l,
         "consumption_2d_l": int.from_bytes(p[30:32], "little"),   # yesterday + the day before
         "consumption_16d_l": int.from_bytes(p[32:34], "little"),  # the 16 days before this midnight
-        "temperature_dc": _temperature(p[56]),
-        "temperature_history_dc": [_temperature(b) for b in p[38:41]],
+        "temperature_dc": None if p[56] == NO_TEMPERATURE and not yesterday_l else p[56],
+        "temperature_history_dc": [p[38], p[39], p[40]],
     }
 
 

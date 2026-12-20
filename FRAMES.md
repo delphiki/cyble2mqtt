@@ -169,7 +169,7 @@ Frozen at midnight: the two transmissions of a day carry the same values.
 | 53 | `00` | | – |
 | 54 | high nibble 0–3 | unknown | – |
 | 55 | 2–13 | unknown | – |
-| 56 | temperature, in 0.1 °C; `213` on a day without any water used: no measurement (so is byte 55 that day, and byte 52 is `0`) | likely (plausible values, never compared with a thermometer); the `213` seen on one such day | read: Temperature |
+| 56 | temperature, in 0.1 °C; `213` on a day without any water used: no measurement (so is byte 55 that day, and byte 52 is `0`). With water used, `213` is read as 21.3 °C | likely (plausible values, never compared with a thermometer); the `213` seen on one such day | read: Temperature |
 | 57–58 | zeros | | – |
 | 59–62 | eight nibbles that move together | unknown | – |
 | 63 | `a3` or `b3` | unknown | – |
