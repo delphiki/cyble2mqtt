@@ -1,3 +1,8 @@
+## 0.11.0
+
+- tell a whole frame of an unknown length from one cut short
+- read the short Homerider frame some modules send
+
 ## 0.10.0
 
 - publish the reading from the Homerider frame when LoRa is missed
