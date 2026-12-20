@@ -620,11 +620,37 @@ class Decoder:
         for key in ("today_l", "yesterday_l", "history_l"):      # variant 4 only
             if key in rec:
                 hr[key] = rec[key]
+        if "hourly_l" in rec:                                    # variant 0 only
+            lag = self._profile_lag(rec, t0)
+            if lag is not None:
+                hr["hourly_l"] = rec["hourly_l"]
+                hr["hourly_end"] = (when - dt.timedelta(hours=lag)).isoformat(timespec="seconds")
         self.out.pub(f"{self.out.base}/homerider", hr)
         self.state["hr"] = hr
         self._save()
         if not has_lora:                             # no LoRa frame: this is the reading
             self._publish_reading(dict(hr, counter=ref["h"]["counter"], level=ref["level"]))
+
+    def _profile_lag(self, rec, t0):
+        """Hours between the end of this record's hourly profile and its transmission, or None.
+
+        Learnt from three transmissions 12 h apart (see homerider.profile_lag) and kept from then on:
+        most days cannot tell the lags apart. Forgotten if a later day contradicts it.
+        """
+        known = self.state.setdefault("profile", {"seen": [], "lag_h": None})
+        seen = known["seen"]
+        half_day = lambda a, b: abs(b - a - 12 * 3600) <= 900        # noqa: E731
+        if len(seen) == 2 and half_day(seen[0][0], seen[1][0]) and half_day(seen[1][0], t0):
+            lag = homerider.profile_lag(seen[1][1] - seen[0][1], rec["hourly_l"])
+            if lag is not None and known["lag_h"] is None:
+                log.info("hourly profile: it ends %d h before the transmission on this module", lag)
+                known["lag_h"] = lag
+            elif lag is not None and lag != known["lag_h"]:
+                log.warning("hourly profile: lag of %d h where %d h was learnt, forgotten until it is "
+                            "confirmed again", lag, known["lag_h"])
+                known["lag_h"] = None
+        known["seen"] = (seen + [[t0, rec["index_l"]]])[-2:]
+        return known["lag_h"]
 
     def check(self, force=False):
         """Closes the current transmission after 20 s and updates the "module silent" alert."""

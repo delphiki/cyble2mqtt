@@ -2,6 +2,7 @@
 
 Nothing here comes from a real meter: the address, readings and payload bytes are made up.
 """
+import math
 import os
 import sys
 
@@ -51,11 +52,20 @@ def interleave(app):
     return bytes(s)
 
 
+HOURLY_L = (0, 0, 0, 0, 0, 12, 40, 25, 8, 0, 0, 30, 18, 0, 0, 5, 0, 22, 45, 60, 20, 10, 5, 0)   # fictional
+
+
+def profile_codes(hourly_l):
+    """One byte per hour, as the modules store them: the share of the 24 h total on a log scale."""
+    total = sum(hourly_l)
+    return bytes(round(254 + 25.5 * math.log(v / total)) if v else 0 for v in hourly_l)
+
+
 def family_b_application(variant=0, index_l=2563848, since_1d_l=499, since_2d_l=785, today_l=229,
-                         history_l=(207, 185, 501)):
+                         history_l=(207, 185, 501), hourly_l=HOURLY_L):
     """The 96 application bytes of a module that sends no LoRa frame: the index when it transmits,
     what was used since the last two midnights and, on variant 4 only, since this morning's midnight
-    and on the three days before those."""
+    and on the three days before those. Variant 0 holds a 24 h total and its 24 hourly shares."""
     app = bytearray(96)
     app[0:7] = bytes([0x08, 0, 0, variant, 0x20, 0x63, 0xfd])
     app[7:11] = index_l.to_bytes(4, "little")
@@ -68,8 +78,8 @@ def family_b_application(variant=0, index_l=2563848, since_1d_l=499, since_2d_l=
         for i, v in enumerate(history_l):
             app[32 + 3 * i:35 + 3 * i] = v.to_bytes(3, "little")
     else:
-        app[28:32] = (300).to_bytes(4, "little")
-        app[34:56] = bytes(range(0x80, 0x96))
+        app[28:32] = sum(hourly_l).to_bytes(4, "little")
+        app[34:58] = profile_codes(hourly_l)
     app[95] = 0x63
     return bytes(app)
 

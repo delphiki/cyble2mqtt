@@ -254,7 +254,13 @@ There are two families of modules:
   index at yesterday's midnight (`index_midnight_l`) and the consumption of the day before yesterday
   (`day_before_l`). **Consumption yesterday** is only there on one variant of the record (byte 3 = `04`, which
   also gives `today_l` and three more days in `history_l`); on the other variant yesterday's figure is not in
-  the frame and shows a day later as `day_before_l`. This decoding is **experimental**: it rests on the
+  the frame and shows a day later as `day_before_l`. That other variant (byte 3 = `00`) carries instead an
+  **hourly profile**: `hourly_l`, the litres used in each of 24 consecutive hours, oldest first, the last one
+  ending at `hourly_end`. The hours are those of the module's own schedule (a module that transmits at 11:29
+  counts from :29 to :29) and each value is good to about 2 %. The 24 hours end 0, 1 or 11 hours before
+  the transmission depending on the module, and nothing in the frame says which: cyble2mqtt works it out from
+  three transmissions in a row (a day and a half, sometimes more when little water is used) and publishes no
+  profile until then. This decoding is **experimental**: it rests on the
   internal consistency of 18 modules over five days, never on a utility's figures, and the litre is assumed.
   The **Meter mode** sensor shows `Homerider (decoded)`.
 
