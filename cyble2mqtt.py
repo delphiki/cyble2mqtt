@@ -5,6 +5,7 @@ and publishes its transmissions to MQTT, with Home Assistant discovery.
 Only frames from the configured module are published and stored: other meters are ignored.
 Configured with environment variables (see README.md), or /data/options.json as a Home Assistant app.
 """
+import collections
 import concurrent.futures
 import datetime as dt
 import json
@@ -29,6 +30,7 @@ import lora
 VERSION = "0.12.0"
 NFFT, SEGS = 1024, 32
 BLOCK = NFFT * SEGS                     # samples per block (≈ 14 ms at 2.4 MS/s)
+RTL_SDR_LINES = 8                       # last lines of rtl_sdr kept to explain why it stopped
 WIN = np.hanning(NFFT).astype(np.float32)
 LEARN_BLOCKS = 64
 log = logging.getLogger("cyble2mqtt")
@@ -223,8 +225,11 @@ def reader(c, q, stop):
         cmd = ["rtl_sdr", "-d", c["device"], "-f", str(int(c["freq"])), "-s", str(int(c["rate"])), "-g", str(c["gain"])]
         if c["ppm"]:
             cmd += ["-p", str(c["ppm"])]
-        proc = subprocess.Popen(cmd + ["-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(cmd + ["-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         src = proc.stdout
+        said = collections.deque(maxlen=RTL_SDR_LINES)      # what rtl_sdr last wrote, to explain why it stopped
+        talk = threading.Thread(target=lambda: said.extend(proc.stderr), daemon=True)
+        talk.start()
     n = dropped = 0
     try:
         while not stop.is_set():
@@ -244,9 +249,27 @@ def reader(c, q, stop):
                 if dropped % 100 == 1:
                     log.warning("CPU too slow: %d blocks of samples dropped so far (frames may be lost)", dropped)
     finally:
+        if proc and not stop.is_set():
+            _why_rtl_sdr_stopped(proc, talk, said)
         q.put(None)
         if proc:
             proc.terminate()
+            talk.join(timeout=5)
+            proc.stdout.close()
+            proc.stderr.close()
+
+
+def _why_rtl_sdr_stopped(proc, talk, said):
+    """rtl_sdr ended on its own: logs its exit code and its last words (dongle unplugged, taken by another
+    program, not found...), which is the only place the cause is given."""
+    try:
+        code = proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        code = None
+    talk.join(timeout=5)
+    lines = [line.decode(errors="replace").strip() for line in said]
+    log.error("rtl_sdr stopped (exit code %s)%s", code,
+              ": " + " | ".join(line for line in lines if line) if any(lines) else ", without a message")
 
 
 # --- burst detection --------------------------------------------------------------------------
