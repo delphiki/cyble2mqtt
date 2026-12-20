@@ -50,6 +50,8 @@ Your module transmits twice a day (around 08:55 and 20:55). Each time, it sends:
 A nearby Homerider repeater relays the frame ~4 s later; cyble2mqtt combines both copies block by block, so a
 block one copy lost to a bit error is taken from the other.
 
+The position of every piece of data, frame by frame and family by family, is in [FRAMES.md](FRAMES.md).
+
 A few times a month the module sends a **monthly frame** instead: the consumption of each day of the
 previous month (see [What shows up in Home Assistant](#what-shows-up-in-home-assistant)).
 
@@ -451,9 +453,12 @@ record, and its daily and monthly records are read.
   |---|---|
   | 3 | variant (`00` on 14 modules, `04` on 4) |
   | 7–10 | index at the moment of transmission |
-  | 11–12 | variant `00`: bits 9–15 = the module's clock, in quarter-hours (90/90 within 20 min of reception) |
+  | 11–12 | variant `00`: the module's clock, time since midnight in units of 900/512 s (it runs 1 to 6 minutes late on the modules heard) |
   | 13–15 | used since the midnight that started yesterday |
   | 19–21 | used since the midnight before that |
+  | 22–24 | used since the midnight 16 days back (6/6 against the history frame of two modules) |
+  | 28–31 | variant `00`: used over a 24-hour window |
+  | 34–57 | variant `00`: the 24 hourly volumes of that window (see [Is my meter supported?](#is-my-meter-supported)) |
   | 29–31 | variant `04`: used since this morning's midnight (12/12) |
   | 32–40 | variant `04`: the three days before those |
 
@@ -461,8 +466,8 @@ record, and its daily and monthly records are read.
   days), the midnight indexes of consecutive days differ by exactly bytes 19–21 minus bytes 13–15 (72/72),
   and each midnight index lies between the indexes transmitted either side of midnight (24/24). On variant
   `00` yesterday's whole consumption is nowhere in the frame (searched at every offset, 36 morning frames).
-  Not understood: bytes 16–18 (bytes 13–15 less a small volume), 22–24 (a longer sliding window), 25–27,
-  28–31 and the 22-byte profile at 34–55 of variant `00`. The other senders heard (address `18CA…`) are
+  Not understood: bytes 16–18 (probably what was used since about 03:00 yesterday), 25–27 and most of
+  bytes 60–94. The full map is in [FRAMES.md](FRAMES.md). The other senders heard (address `18CA…`) are
   repeaters, not meters: their own frames are not read.
 - **Some modules send a short frame.** 138 payload bytes instead of 234 (length byte `89`, 9 blocks instead
   of 15): the same daily or monthly record without the 44 application bytes that come before it. Bytes
@@ -476,9 +481,10 @@ record, and its daily and monthly records are read.
   and on two other family-A modules, whose table plus offset equals their own daily "yesterday" figure on
   each of the 5 days that could be compared, and whose smallest stored value is 1.
 
-Still not understood: bytes 16, 18, 47–49, 52, 54, 55 and 59–63 of the daily record (they vary from day to
-day but match nothing known), the content of a third record type (`B`, seen once), and the polynomials of a
-few checksum bytes (daily record byte 15, header bytes 22, 25 and 38–41).
+Still not understood: bytes 16, 18, 52, 54, 55 and 59–63 of the daily record (they vary from day to day
+but match nothing known), what the position of the small volume in bytes 47–50 stands for, the content of
+a third record type (`B`, seen once: it looks like configuration), and the polynomials of a few checksum
+bytes (daily record byte 15, header bytes 22, 25 and 38–41). [FRAMES.md](FRAMES.md) lists every byte.
 
 ### What that means for a no-LoRa meter
 
@@ -490,8 +496,8 @@ too, as a live cross-check against the LoRa reading (it logs if they ever diverg
 - **Never checked against a utility.** These modules send no LoRa frame and their owners' figures are not
   known, so the layout rests on its internal consistency alone. If the figures look wrong on yours, compare
   **Index** with the meter's dial.
-- **The midnights are the module's.** Its clock is not synchronised; over the modules heard, the midnight
-  reference fell between 23:29 and 02:08.
+- **The midnights are the module's.** Its clock is not synchronised: on the modules whose clock could be
+  read, it ran 1 to 6 minutes late.
 
 (The separate UK HRS capture — wmbusmeters issue #2069, a *different* config with CI `0x8C` — *is* flagged
 encrypted by wmbusmeters, so this decoder is for the `0x53` Homerider format, not necessarily that
