@@ -1,3 +1,12 @@
+## 0.12.1
+
+- log why rtl_sdr stopped
+- six corrections found by re-testing every claim against the frames
+- 213 is no temperature only on a day without water
+- bytes 32-33 are the 16-day consumption, not a time of the night
+- the monthly frame is a transmission of its own
+- frame reference, family by family and byte by byte
+
 ## 0.12.0
 
 - Home Assistant statistics for family-B modules, hourly
