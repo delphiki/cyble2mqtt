@@ -418,7 +418,7 @@ class Decoder:
                    "consumption_2d_l": rd["consumption_2d_l"],
                    "consumption_16d_l": rd["consumption_16d_l"],
                    "temperature_c": _celsius(rd["temperature_dc"]),
-                   # the same measurement as it was 2, 3 and 4 readings ago
+                   # the same measurement as it was 2, 3 and 4 days ago
                    "temperature_history_c": [round(t / 10, 1) for t in rd["temperature_history_dc"]]}
         log.info("LoRa reading from the meter: %s L at %s, %s L the day before",
                  rd["index_l"], reading["index_time"], rd["yesterday_l"])

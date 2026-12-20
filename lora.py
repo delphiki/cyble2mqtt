@@ -1,8 +1,8 @@
-"""LoRa frame sent by a Cyble G3-ITR module ~24-40 s before each Homerider transmission.
+"""LoRa frame sent by a Cyble G3-ITR module ~24-47 s before each Homerider transmission.
 
 Radio: LoRa SF12, 125 kHz, sync word 0x12 (private network, not LoRaWAN), explicit header,
-coding rate 4/5, payload CRC, low data rate optimisation. Seen on 867.7 MHz; every EU868 LoRa channel
-(867.1-868.5 MHz) is tried, the one where the preamble stands out is decoded.
+coding rate 4/5, payload CRC, low data rate optimisation. Seen on 867.7 MHz mostly, also on 867.3 and 867.1: every EU868 LoRa
+channel (867.1-868.5 MHz) is tried, the one where the preamble stands out is decoded.
 Payload: 65 bytes, not encrypted. Fields checked against the utility's published readings:
   1-2   manufacturer 53 22 (HRS)
   3-8   module address
@@ -204,7 +204,7 @@ def read_record(p):
     consumption_16d_l is what was used over the 16 days before that midnight, a running total: it
     equals the sum of the 16 daily consumptions on every day checked (24/24 on the author's meter).
     temperature_dc (byte 56) is the latest temperature, in 0.1 degC; bytes 38, 39 and 40 repeat it
-    2, 3 and 4 readings later (temperature_history_dc), so they lag two days behind byte 56. A day
+    2, 3 and 4 days later (temperature_history_dc), so they lag two days behind byte 56. A day
     on which no water was used has no measurement: byte 56 is then 213, read as None. With water
     used, 213 is 21.3 degC. The history is left as sent: nothing tells an older 213 from 21.3 degC.
     """

@@ -38,7 +38,7 @@ published figures **to the litre**.
 
 Your module transmits twice a day (around 08:55 and 20:55). Each time, it sends:
 
-- a **LoRa frame** (~24–40 s before the main one) that is **not encrypted** — it carries the **index at
+- a **LoRa frame** (~24–47 s before the main one) that is **not encrypted** — it carries the **index at
   midnight** and **yesterday's consumption**, in litres. Only family-A modules send it; when it is there,
   it is the reading cyble2mqtt publishes.
 - a **Homerider / wM-Bus frame** in a proprietary format. It is **not** encrypted either: on a family-A
@@ -53,7 +53,7 @@ block one copy lost to a bit error is taken from the other.
 The position of every piece of data, frame by frame and family by family, is in [FRAMES.md](FRAMES.md).
 
 A few times a month the module also sends a **monthly frame**, at a time of its own between the two daily
-ones (11:12 on the author's module): the consumption of each day of the previous month (see [What shows up in Home Assistant](#what-shows-up-in-home-assistant)).
+ones (on the author's module 07:15 in November, 11:12 in December): the consumption of each day of the previous month (see [What shows up in Home Assistant](#what-shows-up-in-home-assistant)).
 
 ---
 
@@ -176,7 +176,7 @@ A **"Water meter"** device with:
 These fields were once *hypotheses*; they are confirmed now that the Homerider frame is known to carry the
 very same record as the LoRa frame. What used to be labelled *Night flow* turned out to be the **two-day
 consumption** (yesterday plus the day before, verified to the litre, 19/19). The record also repeats the
-temperature 2, 3 and 4 readings later; that history is published as `temperature_history_c` in the reading
+temperature 2, 3 and 4 days later; that history is published as `temperature_history_c` in the reading
 payload. What used to be **Daily event time** was a wrong guess as well: those two bytes are the **16-day
 consumption** (the sum of the 16 daily consumptions, 24 days of 24), and the old entity is removed from Home
 Assistant at start-up. (The first two entity ids keep the historical `guess_` prefix so Home Assistant
@@ -468,7 +468,8 @@ record, and its daily and monthly records are read.
   days), the midnight indexes of consecutive days differ by exactly bytes 19–21 minus bytes 13–15 (72/72),
   and each midnight index lies between the indexes transmitted either side of midnight (24/24). On variant
   `00` yesterday's whole consumption is nowhere in the frame (searched at every offset, 36 morning frames).
-  Not understood: bytes 16–18 (probably what was used since about 03:00 yesterday), 25–27 and most of
+  Not understood: bytes 16–18 (probably the same count as bytes 13–15 over a day that turns at about 03:00
+  instead of midnight), 25–27 and most of
   bytes 60–94. The full map is in [FRAMES.md](FRAMES.md). The other senders heard (address `18CA…`) are
   repeaters, not meters: their own frames are not read.
 - **Some modules send a short frame.** 138 payload bytes instead of 234 (length byte `89`, 9 blocks instead

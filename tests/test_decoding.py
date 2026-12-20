@@ -399,7 +399,7 @@ class LoRaFrame(unittest.TestCase):
                               "temperature_history_dc": list(synth.TEMP_HISTORY_DC)})
 
     def test_latest_temperature_is_byte_56(self):
-        # byte 56 is the freshest measurement; bytes 38-40 repeat it 2, 3 and 4 readings later
+        # byte 56 is the freshest measurement; bytes 38-40 repeat it 2, 3 and 4 days later
         p = bytearray(synth.lora_payload())
         p[56], p[38] = 111, 99
         rd = lora.read_reading(bytes(p))

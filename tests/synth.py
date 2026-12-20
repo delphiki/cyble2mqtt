@@ -21,7 +21,7 @@ YESTERDAY_L = 321                              # fictional consumption of the pr
 CONSUMPTION_2D = 0x1A5                          # fictional 2-day consumption (yesterday + the day before)
 CONSUMPTION_16D = 7613                         # fictional consumption of the 16 previous days
 TEMP_DC = 103                                  # fictional latest temperature (0.1 degC)
-TEMP_HISTORY_DC = (108, 100, 97)               # fictional older temperatures: 2, 3 and 4 readings back
+TEMP_HISTORY_DC = (108, 100, 97)               # fictional older temperatures: 2, 3 and 4 days back
 
 
 # --- Homerider (wM-Bus mode R2) ------------------------------------------------------------------
