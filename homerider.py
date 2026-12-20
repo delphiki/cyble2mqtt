@@ -222,12 +222,15 @@ def read_header(raw):
 def frame_type(s):
     """'daily' for the usual form (daily block of 0-3 codes), otherwise 'other'.
 
+    'incomplete' for a frame cut short, 'unknown' for a whole frame of a length that is not read.
+
     Repeaters copy the whole frame; they only change bytes 4-9 (their address), 20-21 and 36-37.
     """
     if is_short(s):
         return "daily" if s[23] & 0x0F == lora.DAILY else "other"
     if len(s) < 234:
-        return "incomplete"
+        # the length byte tells a frame cut short from a whole one of a length never worked out
+        return "unknown" if s and len(s) == s[0] + 1 else "incomplete"
     q = [int(c, 16) for c in s[170:194].hex()]
     return "daily" if sum(v <= 3 for v in q) >= 0.9 * len(q) else "other"
 

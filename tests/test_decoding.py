@@ -253,6 +253,16 @@ class HomeriderShortFrame(unittest.TestCase):
         self.assertEqual(homerider.frame_type(p), "daily")
         self.assertEqual(homerider.frame_type(p[:100]), "incomplete")      # a frame really cut short
 
+    def test_whole_frame_of_another_length_is_unknown_not_incomplete(self):
+        # the length byte says how long the frame is: received whole but of a length never seen
+        p = bytearray(synth.homerider_payload(counter=11)[:170])
+        p[0] = len(p) - 1
+        info = homerider.decode_from_copies([(bytes(p), "v" * 11)])
+        self.assertEqual(info["frame_type"], "unknown")
+        self.assertEqual((info["daily"], info["monthly"], info["family_b"]), (None, None, None))
+        p[0] = 0xE9                                                        # the same bytes, cut short
+        self.assertEqual(homerider.frame_type(bytes(p)), "incomplete")
+
     def test_daily_record_is_the_lora_record(self):
         p = synth.homerider_payload(counter=11, short=True, index_l=413881, yesterday_l=566, hour=19)
         expected = lora.read_reading(synth.lora_payload(counter=11, index_l=413881, yesterday_l=566, hour=19))

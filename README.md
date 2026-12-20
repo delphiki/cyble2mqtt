@@ -165,7 +165,7 @@ A **"Water meter"** device with:
 | **Signal** | level of the direct frame, in dB above the noise floor |
 | **Radio path** | `direct`, `relay` or `direct + relay` |
 | **Transmission counter** | counter that goes up by 1 at each transmission (0–15) |
-| **Frame type** | `daily`, `monthly`, `other`, `damaged` or `incomplete` (cut short); attributes: raw frames in hex and per-block CRC status |
+| **Frame type** | `daily`, `monthly`, `other`, `damaged`, `incomplete` (cut short) or `unknown` (received whole, but of a length that is not read: worth reporting); attributes: raw frames in hex and per-block CRC status |
 | **Module silent** | a *problem* alert when nothing is received for `SILENCE_MAX_H` hours |
 | **Temperature** | latest water temperature in °C (diagnostic) |
 | **Consumption (last 2 days)** | litres used over the last two days (= index[J] − index[J−2]) (diagnostic) |

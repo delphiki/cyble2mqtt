@@ -513,6 +513,9 @@ class Decoder:
         # bit error is taken from the other, so a weak transmission can still yield a full reading.
         info = homerider.decode_from_copies((x["h"]["payload"], x["blocks"]) for x in (d, r) if x)
         ftype = info["frame_type"]
+        if ftype == "unknown":
+            log.warning("whole frame of an unknown length (%d bytes): not read. Please report it, with the "
+                        "'frame' line below, so that this form can be added", len(info["payload"]))
         # Family A broadcasts the reading over LoRa, B does not (its reading is decoded from the
         # Homerider frame instead). A seen LoRa reading proves A even if this frame's markers are unclear.
         has_lora = bool(self.state.get("reading"))
