@@ -1,3 +1,11 @@
+## 0.14.0
+
+- name the module on every decoded frame in the debug log
+- bring the README in line with the code
+- replace the cipher-hunting tool with a decoding check
+- log level and the missing settings as Home Assistant app options
+- leave the hourly profile out when its last blocks are damaged
+
 ## 0.13.0
 
 - log the address of ignored modules at debug level
