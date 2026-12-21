@@ -30,4 +30,9 @@ services:
       # real day so the Energy dashboard is correct (see .env and the README).
       HA_URL: "${HA_URL:-}"
       HA_TOKEN: "${HA_TOKEN:-}"
+      HA_UNIT: "${HA_UNIT:-L}"           # unit of that statistic: L or m³
       HA_SPREAD: "${HA_SPREAD:-0}"       # 1: spread a day's consumption over its 24 hours
+      # Optional tuning: dongle gain and frequency correction, hours of silence before the alert.
+      RTL_GAIN: "${RTL_GAIN:-32.8}"
+      RTL_PPM: "${RTL_PPM:-0}"
+      SILENCE_MAX_H: "${SILENCE_MAX_H:-13}"
