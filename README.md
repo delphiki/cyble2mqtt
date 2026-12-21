@@ -89,8 +89,12 @@ It's printed on the module's label, after the `5322` manufacturer code:
 ```
 
 Nothing received? Run with `LOG_LEVEL=DEBUG` for a day (the `log_level` option of the Home Assistant
-add-on): `frame from another module (…): ignored` lines show which modules are in range, so a mistyped
-address or a meter out of reach can be told apart.
+add-on). Every decoded frame is then logged with the address of the module it comes from, e.g.
+`[1234 5678 9ABC] decoding 868.0900 MHz: 264 bytes, complete=True`, and a frame of another module is
+followed by `frame from another module (…): ignored`: a mistyped address or a meter out of reach can be
+told apart. `[unreadable header]` on a whole frame means it names no module — bit errors, or a module whose
+header is laid out differently: the next line gives its bytes, worth reporting if it keeps happening at
+your module's hours.
 
 ### 2. Configure
 
@@ -319,7 +323,7 @@ it says `Homerider (decoded)`, see [Encrypted meters (family B)](#encrypted-mete
 | `DISCOVERY_PREFIX` | `homeassistant` | Home Assistant discovery prefix |
 | `SILENCE_MAX_H` | `13` | hours of silence before the "Module silent" alert |
 | `SAVE_IQ` | `0` | `1`: also keep the raw IQ of each frame from the module in `/data/iq/` (grows fast) |
-| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. `DEBUG` logs every burst and decoding attempt, and the address of every other module heard (never published or stored) |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. `DEBUG` logs every burst and decoding attempt, the address of every module heard, and the bytes of a whole frame that names no module (never published or stored) |
 | `DECODE_WORKERS` | `1` | decoding processes; `0` decodes in the main process (riskier on a slow CPU) |
 | `THRESHOLD_DB` | `6` | burst-detection threshold above the noise floor |
 | `RTL_FREQ`, `RTL_RATE` | `868.0e6`, `2.4e6` | tuning; the band must cover 868.05–868.60 MHz, rate a multiple of 600 kHz. The LoRa frame comes on one of eight channels from 867.1 to 868.5 MHz: below 2.4 MS/s the band no longer covers them all |
