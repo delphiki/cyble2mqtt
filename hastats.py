@@ -480,8 +480,7 @@ def _main():
 
     import cyble2mqtt                                    # imported here to avoid a circular import
 
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
-                        format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(level="INFO", format=cyble2mqtt.LOG_FORMAT)
     ap = argparse.ArgumentParser(description="Push the meter index to Home Assistant statistics on the right day.")
     ap.add_argument("--backfill", action="store_true",
                     help="replay every reading in frames.jsonl (the default action)")
@@ -496,6 +495,7 @@ def _main():
     args = ap.parse_args()
 
     c = cyble2mqtt.config()
+    logging.getLogger().setLevel(c["log_level"])
     frames = os.path.join(args.data or c["data"], "frames.jsonl")
     spread = c.get("ha_spread") if args.spread is None else args.spread
     rows, hourly = series_from_frames(frames, spread)

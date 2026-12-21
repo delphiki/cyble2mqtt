@@ -19,6 +19,7 @@ options:
   meter: ""
   rtl_gain: 32.8
   save_iq: false
+  log_level: INFO
   ha_stats: true
   ha_spread: false
 schema:
@@ -26,16 +27,24 @@ schema:
   rtl_gain: float
   rtl_ppm: int?
   rtl_device: str?
+  # Tuning: 868.0 MHz at 2.4 MS/s unless set (the band must cover 868.05-868.60 MHz).
+  rtl_freq: float?
+  rtl_rate: float?
   threshold_db: float?
   silence_max_h: float?
   decode_workers: int?
   save_iq: bool
+  # DEBUG also logs every burst and the address of the other modules heard.
+  log_level: list(DEBUG|INFO|WARNING|ERROR)
   # MQTT: left empty, the Supervisor provides the broker (Mosquitto add-on). Set to override.
   mqtt_host: str?
   mqtt_port: port?
   mqtt_user: str?
   mqtt_password: password?
+  mqtt_prefix: str?
+  discovery_prefix: str?
   # Energy dashboard: statistics are written to Core directly (no token needed).
   ha_stats: bool
   ha_unit: str?
   ha_spread: bool
+  ha_statistic: str?
