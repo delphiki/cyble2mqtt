@@ -223,6 +223,16 @@ def _address(a):
     return " ".join([a[0:4], a[4:8], a[8:12]]).upper()
 
 
+def _sender(raw, blocks):
+    """The module a decoded burst comes from, for the log: its address, or 'unreadable header'.
+
+    The address is trusted only if the header blocks are sound (valid or repaired), so a frame cut
+    short still names its module while a damaged one names none."""
+    head = blocks[:homerider.SHARED_BLOCK]
+    h = homerider.read_header(raw) if len(head) == homerider.SHARED_BLOCK and set(head) <= set("vr") else None
+    return _address(h["meter"]) if h else "unreadable header"
+
+
 def reader(c, q, stop):
     """Reads IQ blocks (dongle or file) in a separate thread, so no samples are lost while decoding.
     Each block is timestamped (wall clock, or reconstructed for a file)."""
@@ -397,8 +407,10 @@ class Decoder:
         if not s.get("homerider", True):
             return
         res = self._decode(s["iq"], s["centre"])
-        log.debug("decoding %.4f MHz: %s", s["centre"] / 1e6,
-                  "nothing" if res is None else f"{len(res[0])} bytes, complete={res[2]}")
+        # Each decoded burst names its module, so that a filtered log still tells a mistyped METER
+        # from a module out of range.
+        log.debug("%sdecoding %.4f MHz: %s", "" if res is None else f"[{_sender(res[0], res[3])}] ",
+                  s["centre"] / 1e6, "nothing" if res is None else f"{len(res[0])} bytes, complete={res[2]}")
         if res is None or not res[2]:
             a = self.pending
             if a and abs(a["centre"] - s["centre"]) < 20e3 and 0 <= s["i0"] - (a["i0"] + a["n"]) <= int(1.0 * self.c["rate"] / BLOCK):
@@ -419,6 +431,9 @@ class Decoder:
             if h:                                    # tells a wrong METER setting from a module out of range
                 log.debug("frame from another module (%s, %s, %.1f dB): ignored", _address(h["meter"]),
                           "relayed" if h["relayed"] else "direct", s["level"])
+            else:                                    # bit errors, or a header laid out in a way never seen:
+                log.debug("[unreadable header] whole frame that names no module (%.1f dB, blocks %s): "
+                          "ignored. Its bytes, to report it: %s", s["level"], blocks, raw.hex())
             return
         self._frame(s, raw, h, blocks)
 
