@@ -33,15 +33,18 @@ BLOCK = NFFT * SEGS                     # samples per block (≈ 14 ms at 2.4 MS
 RTL_SDR_LINES = 8                       # last lines of rtl_sdr kept to explain why it stopped
 WIN = np.hanning(NFFT).astype(np.float32)
 LEARN_BLOCKS = 64
+OPTIONS = "/data/options.json"          # written by the Supervisor when run as a Home Assistant app
+LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
 log = logging.getLogger("cyble2mqtt")
 
 
 # --- configuration ----------------------------------------------------------------------------
 def config():
     opts = {}
-    if os.path.exists("/data/options.json"):        # Home Assistant app
+    if os.path.exists(OPTIONS):                     # Home Assistant app
         try:
-            opts = {k.upper(): v for k, v in json.load(open("/data/options.json")).items()}
+            with open(OPTIONS) as f:
+                opts = {k.upper(): v for k, v in json.load(f).items()}
         except (OSError, ValueError):
             pass
 
@@ -54,8 +57,12 @@ def config():
         addr = addr[4:]
     if len(addr) != 12:
         sys.exit("METER: module address expected (12 hex digits, e.g. 1234 5678 9ABC, printed on the label)")
+    level = str(get("LOG_LEVEL", "INFO")).upper()
+    if not isinstance(logging.getLevelName(level), int):
+        log.warning("LOG_LEVEL: %s is not a level (DEBUG, INFO, WARNING, ERROR), INFO is used", level)
+        level = "INFO"
     c = {
-        "meter": addr,
+        "meter": addr, "log_level": level,
         "mqtt_host": get("MQTT_HOST"), "mqtt_port": int(get("MQTT_PORT", 1883)),
         "mqtt_user": get("MQTT_USER"), "mqtt_password": get("MQTT_PASSWORD"),
         "prefix": get("MQTT_PREFIX", "cyble2mqtt"), "discovery": get("DISCOVERY_PREFIX", "homeassistant"),
@@ -587,7 +594,8 @@ class Decoder:
     def _monthly(self, record, t0):
         """Publish the monthly frame: the consumption of each day of the previous month.
 
-        The module repeats it every 4 days, over LoRa and Homerider alike: published once per change.
+        The module repeats it every 4 days; the record is read from a Homerider frame or a LoRa one
+        alike, and published once per change.
         """
         when = dt.datetime.fromtimestamp(t0).astimezone()
         table = lora.month_table(record, when.date())
@@ -717,8 +725,9 @@ def new_pool(workers):
 
 
 def main():
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(level="INFO", format=LOG_FORMAT)
     c = config()
+    logging.getLogger().setLevel(c["log_level"])     # from the environment or, as an app, from the options
     log.info("cyble2mqtt %s: module %s, %.3f MHz, %.1f MS/s, gain %s", VERSION, c["meter"], c["freq"] / 1e6,
              c["rate"] / 1e6, c["gain"])
     if abs(c["rate"] / homerider.FS - round(c["rate"] / homerider.FS)) > 1e-6:

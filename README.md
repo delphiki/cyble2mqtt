@@ -36,7 +36,8 @@ published figures **to the litre**.
 
 ## How it works (in short)
 
-Your module transmits twice a day (around 08:55 and 20:55). Each time, it sends:
+Your module transmits twice a day, twelve hours apart, at a time of its own (the author's: around 08:55
+and 20:55). Each time, it sends:
 
 - a **LoRa frame** (~24–47 s before the main one) that is **not encrypted** — it carries the **index at
   midnight** and **yesterday's consumption**, in litres. Only family-A modules send it; when it is there,
@@ -87,8 +88,9 @@ It's printed on the module's label, after the `5322` manufacturer code:
 5322 12.34.56.78.9A.BC   ->   METER=1234 5678 9ABC
 ```
 
-Nothing received? Run with `LOG_LEVEL=DEBUG` for a day: `frame from another module (…): ignored` lines show
-which modules are in range, so a mistyped address or a meter out of reach can be told apart.
+Nothing received? Run with `LOG_LEVEL=DEBUG` for a day (the `log_level` option of the Home Assistant
+add-on): `frame from another module (…): ignored` lines show which modules are in range, so a mistyped
+address or a meter out of reach can be told apart.
 
 ### 2. Configure
 
@@ -112,7 +114,7 @@ MQTT_PASSWORD=your_mqtt_password
 TZ=Europe/Paris
 ```
 
-### 3. `docker-compose.yaml`
+### 3. `docker-compose.yml`
 
 A ready-to-use file ships with the project. It pulls the prebuilt image from Docker Hub — no build needed:
 
@@ -140,7 +142,16 @@ services:
       # Optional — correct dates in the Energy dashboard (see the section below)
       HA_URL: "${HA_URL:-}"
       HA_TOKEN: "${HA_TOKEN:-}"
+      HA_UNIT: "${HA_UNIT:-L}"           # unit of that statistic: L or m³
+      HA_SPREAD: "${HA_SPREAD:-0}"       # 1: spread a day's consumption over its 24 hours
+      # Optional tuning: dongle gain and frequency correction, hours of silence before the alert
+      RTL_GAIN: "${RTL_GAIN:-32.8}"
+      RTL_PPM: "${RTL_PPM:-0}"
+      SILENCE_MAX_H: "${SILENCE_MAX_H:-13}"
 ```
+
+Every variable is described in the [Configuration reference](#configuration-reference); one that is not in
+this file can be added under `environment:` the same way.
 
 ### 4. Start
 
@@ -150,7 +161,7 @@ docker compose logs -f        # watch it connect and capture
 ```
 
 The device appears in Home Assistant right away (via MQTT discovery). Values stay *unknown* until the next
-transmission (~08:55 or ~20:55), then fill in. That's it. To update later: `docker compose pull && docker compose up -d`.
+transmission (twice a day; ~08:55 and ~20:55 on the author's module), then fill in. That's it. To update later: `docker compose pull && docker compose up -d`.
 
 > Prefer a one-off `docker run`? See [Running without Compose](#running-without-compose).
 > Want to build the image yourself instead of pulling it? See [Building and testing](#building-and-testing).
@@ -166,8 +177,8 @@ A **"Water meter"** device with:
 | **Index** | meter reading at midnight (family B: at the moment of transmission), in litres (`total_increasing`, usable in the Energy dashboard — but for consumption to land on the right day see [Correct dates in the Energy dashboard](#correct-dates-in-the-energy-dashboard-optional)) |
 | **Consumption yesterday** | litres used the previous day (family B: only on the modules whose record holds it, see [Is my meter supported?](#is-my-meter-supported)) |
 | **Consumption last month** | litres used over the previous calendar month, from the monthly frame; attributes: `month`, `daily_l` (litres of each day), `offset_l`, `received` |
-| **Index date** | the midnight the index refers to |
-| **Meter mode** | `LoRa (clear)` or `Homerider (decoded)` — how the reading is obtained (see below). Attributes: `family` (A/B), `has_lora` |
+| **Index date** | the midnight the index refers to (family B: the time of the transmission) |
+| **Meter mode** | `LoRa (clear)` or `Homerider (decoded)` — how the reading is obtained (see below); `unknown` as long as no frame has told. Attributes: `family` (A/B), `has_lora` |
 | **Last transmission** | time of the last transmission received (the module transmits every 12 h) |
 | **Signal** | level of the direct frame, in dB above the noise floor |
 | **Radio path** | `direct`, `relay` or `direct + relay` |
@@ -308,19 +319,21 @@ it says `Homerider (decoded)`, see [Encrypted meters (family B)](#encrypted-mete
 | `DISCOVERY_PREFIX` | `homeassistant` | Home Assistant discovery prefix |
 | `SILENCE_MAX_H` | `13` | hours of silence before the "Module silent" alert |
 | `SAVE_IQ` | `0` | `1`: also keep the raw IQ of each frame from the module in `/data/iq/` (grows fast) |
-| `LOG_LEVEL` | `INFO` | `DEBUG` logs every burst and decoding attempt, and the address of every other module heard (never published or stored) |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. `DEBUG` logs every burst and decoding attempt, and the address of every other module heard (never published or stored) |
 | `DECODE_WORKERS` | `1` | decoding processes; `0` decodes in the main process (riskier on a slow CPU) |
 | `THRESHOLD_DB` | `6` | burst-detection threshold above the noise floor |
-| `RTL_FREQ`, `RTL_RATE` | `868.0e6`, `2.4e6` | tuning; the band must cover 868.05–868.60 MHz, rate a multiple of 600 kHz |
+| `RTL_FREQ`, `RTL_RATE` | `868.0e6`, `2.4e6` | tuning; the band must cover 868.05–868.60 MHz, rate a multiple of 600 kHz. The LoRa frame comes on one of eight channels from 867.1 to 868.5 MHz: below 2.4 MS/s the band no longer covers them all |
 | `RTL_GAIN`, `RTL_PPM`, `RTL_DEVICE` | `32.8`, `0`, `0` | dongle gain, frequency correction, device index |
 | `INPUT`, `INPUT_START` | | replay a `.cu8` file instead of the dongle (testing), with its start time (ISO 8601) |
+| `DATA_DIR` | `/data` | where `frames.jsonl` and `state.json` are written (the image sets it; change the volume rather than this) |
 | `HA_URL` | | Home Assistant base URL (e.g. `http://homeassistant.local:8123`); enables the statistics push with `HA_TOKEN` (see [Correct dates in the Energy dashboard](#correct-dates-in-the-energy-dashboard-optional)) |
 | `HA_TOKEN` | | Home Assistant long-lived access token |
 | `HA_UNIT` | `L` | unit of the pushed statistic (`L` or `m³`) |
 | `HA_SPREAD` | `0` | `1`: spread a day's consumption evenly over its 24 hours (nicer hourly graph) instead of one block at 00:00; daily/monthly totals are unchanged |
 | `HA_STATISTIC` | `cyble2mqtt:<address>_water` | override the statistic id |
 
-In the `/data` volume: `frames.jsonl` (every Homerider and LoRa frame from your module, for analysis) and
+In the `/data` volume: `frames.jsonl` (every Homerider frame and every LoRa reading or monthly frame from
+your module, for analysis) and
 `state.json` (last published state and reading).
 
 ---
@@ -382,16 +395,20 @@ branch requires pull requests or signed commits, allow the Actions bot to push t
 
 "Encrypted meters" is a historical name: these modules (**Meter mode** `Homerider (decoded)`) never looked
 encrypted at all — the Homerider frame, the only thing they put on the air, carries the reading bit-plane
-interleaved, and cyble2mqtt now decodes it. `tools/analyze_encryption.py` is there for anyone who wants to
-verify or extend that on their own meter — it runs locally and sends nothing:
+interleaved, and cyble2mqtt now decodes it. `tools/check_decoding.py` is there for anyone who wants to
+verify that on their own meter: it runs the same decoder over `frames.jsonl`, shows the index read for each
+midnight and, given your utility's figures, says on how many days the two agree to the litre. It ships in
+the image, runs locally and sends nothing:
 
 ```sh
-python3 tools/analyze_encryption.py /data/frames.jsonl               # describe what the frames contain
-python3 tools/analyze_encryption.py /data/frames.jsonl readings.json # + known-plaintext attack
+docker compose exec cyble2mqtt python3 tools/check_decoding.py /data/frames.jsonl
+docker compose exec cyble2mqtt python3 tools/check_decoding.py /data/frames.jsonl /data/readings.json
 ```
 
-`readings.json` maps dates to the index **in litres at midnight**, read from your utility's website, e.g.
-`{"2026-11-27": 554447, ...}`. The more days (aim for 2–4 weeks), the stronger the analysis.
+`readings.json` (put it in the `data` folder) maps dates to the index **in litres at midnight**, read from
+your utility's website, e.g. `{"2026-11-27": 554447, ...}`. The more days, the stronger the check — and on a
+family-B meter, which has never been compared with a utility, the result is worth reporting whatever it is.
+(This tool replaces `analyze_encryption.py`, which searched for a cipher that turned out not to exist.)
 
 ### What a deep analysis of the author's own Homerider frames found
 
@@ -434,7 +451,9 @@ each reproducible from `frames.jsonl`:
 
 - **A second record type lists each day of the previous month.** The low nibble of record byte 14 is the
   record type: `A` for the daily record, `C` for a monthly one (`lora.read_monthly_record()`), sent on the
-  3rd and then every 4 days, over LoRa and Homerider alike:
+  3rd and then every 4 days. On the author's module it was seen over Homerider (five transmissions in
+  December 2026); whether a LoRa frame comes with it is not established — one carrying the record would be
+  read the same way:
 
   | Record bytes | Content |
   |---|---|
@@ -454,7 +473,8 @@ record, and its daily and monthly records are read.
 - **Modules without LoRa carry another record.** Checked on the neighbouring modules heard during a
   temporary capture: same interleaving and parity (242/242 frames with every block CRC good, 27 modules),
   but the application bytes start with `08 00 .. .. .. 63 fd` and have no run of zeros. What is established
-  (`homerider.read_family_b()`, little-endian, litres):
+  (little-endian, litres; `homerider.read_family_b()` reads all of it but the clock of bytes 11–12 and the
+  16-day figure of bytes 22–24):
 
   | Application bytes | Content |
   |---|---|
@@ -535,5 +555,7 @@ the Supervisor (the `HA_URL`/`HA_TOKEN` above are only for the standalone Docker
 default; set `ha_stats: false` to turn it off.
 
 The add-on (`ha-app/`) reuses the published image `delphiki/cyble2mqtt:<version>`; its version is bumped
-together with each release, so it always matches an image on Docker Hub. Options mirror the environment
-variables above (see `ha-app/DOCS.md`).
+together with each release, so it always matches an image on Docker Hub. Its options are the environment
+variables above in lower case (`log_level`, `rtl_gain`, `mqtt_prefix`…), less the ones that make no sense
+there: `HA_URL`/`HA_TOKEN` and `TZ` (the Supervisor provides them), `DATA_DIR` and the test-only `INPUT`
+(see `ha-app/DOCS.md`).
