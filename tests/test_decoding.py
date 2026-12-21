@@ -268,6 +268,18 @@ class HomeriderFamilyB(unittest.TestCase):
         info = homerider.decode_from_copies([(bytes(p), "vvvxvvvvvvvvvvv")])
         self.assertIsNone(info["family_b"])
 
+    def test_hourly_profile_left_out_when_its_last_blocks_are_damaged(self):
+        # the profile runs over application bytes 34-57: its last ten hours sit in the fourth pair of blocks
+        p = bytearray(synth.homerider_payload(application=synth.family_b_application(variant=0)))
+        p[42 + 96 + 1] ^= 0x80                                   # one bit there: an hour without water gains 2 L,
+                                                                 # too little for the shares to stop adding up
+        info = homerider.decode_from_copies([(bytes(p), "vvvvvvvvvxvvvvv")])
+        self.assertEqual(info["family_b"]["index_l"], 2563848)   # the reading does not depend on them
+        self.assertNotIn("hourly_l", info["family_b"])
+        whole = homerider.decode_from_copies([(synth.homerider_payload(application=synth.family_b_application()),
+                                               "v" * 15)])
+        self.assertEqual(len(whole["family_b"]["hourly_l"]), 24)
+
     def test_family_a_frame_has_no_family_b_record(self):
         info = homerider.decode_from_copies([(synth.homerider_payload(), "v" * 15)])
         self.assertIsNone(info["family_b"])

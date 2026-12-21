@@ -537,7 +537,8 @@ def decode_from_copies(copies):
         daily           : decode_daily() if the blocks holding the reading survived, else None;
                           the fields held by other blocks are left out if those did not survive
         monthly         : decode_monthly() if all the blocks of the record survived, else None
-        family_b        : read_family_b() if the first three pairs of blocks survived, else None
+        family_b        : read_family_b() if the first three pairs of blocks survived, else None;
+                          its hourly profile is left out if the fourth pair did not survive
         short           : True for the 138-byte form of the frame (see is_short)
     The reading decodes as soon as its own blocks are intact, even if an unrelated block is not.
     """
@@ -560,6 +561,9 @@ def decode_from_copies(copies):
     # the family-B record sits in application bytes 0-40: the first three pairs of blocks
     head = not short and len(p) >= APPLICATION_START + 192 and all(_pair_ok(p, s, pair) for pair in range(3))
     family_b = read_family_b(application(p)) if head else None
+    # ... except the hourly profile, which runs on to byte 57: its last ten hours are in the fourth pair
+    if family_b and "hourly_l" in family_b and not _pair_ok(p, s, 3):
+        del family_b["hourly_l"]
     if s.count("x"):
         ftype = "damaged"
     else:
