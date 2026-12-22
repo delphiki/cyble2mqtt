@@ -40,6 +40,25 @@ class Config(unittest.TestCase):
     def test_log_level_from_the_app_options(self):
         self.assertEqual(self.config({"meter": "1234 5678 9ABC", "log_level": "DEBUG"})["log_level"], "DEBUG")
 
+    def test_save_all_iq_is_off_by_default(self):
+        self.assertFalse(self.config()["save_all_iq"])
+
+    def test_save_all_iq_from_the_environment(self):
+        self.assertTrue(self.config(SAVE_ALL_IQ="1")["save_all_iq"])
+
+    def test_save_all_iq_from_the_app_options(self):
+        self.assertTrue(self.config({"meter": "1234 5678 9ABC", "save_all_iq": True})["save_all_iq"])
+
+    def test_save_all_iq_limit_defaults_to_500_mb(self):
+        self.assertEqual(self.config()["save_all_iq_max_mb"], 500)
+
+    def test_save_all_iq_limit_from_the_environment(self):
+        self.assertEqual(self.config(SAVE_ALL_IQ_MAX_MB="2000")["save_all_iq_max_mb"], 2000)
+
+    def test_the_app_declares_the_save_all_iq_options(self):
+        self.assertIn("save_all_iq", app_schema())
+        self.assertIn("save_all_iq_max_mb", app_schema())
+
     def test_unknown_log_level_falls_back_to_info(self):
         with self.assertLogs("cyble2mqtt", "WARNING"):
             self.assertEqual(self.config(LOG_LEVEL="chatty")["log_level"], "INFO")

@@ -38,6 +38,12 @@ LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
 log = logging.getLogger("cyble2mqtt")
 
 
+def _read_as(attempts):
+    """What each chip rate read in a burst that is no Homerider frame, for the log."""
+    return "; ".join(f"{chips_s} chips/s: " + ("no synchronisation" if by is None else f"{len(by)} bytes {by.hex()}")
+                     for chips_s, by in attempts) or "not demodulated"
+
+
 # --- configuration ----------------------------------------------------------------------------
 def config():
     opts = {}
@@ -70,6 +76,9 @@ def config():
         "gain": float(get("RTL_GAIN", 32.8)), "ppm": int(get("RTL_PPM", 0)), "device": str(get("RTL_DEVICE", "0")),
         "threshold": float(get("THRESHOLD_DB", 6.0)),
         "data": get("DATA_DIR", "/data"), "save_iq": str(get("SAVE_IQ", "0")).lower() in ("1", "true", "yes"),
+        # Every burst handed to the decoders, decoded or not, in /data/iq-all/: the oldest go past the limit.
+        "save_all_iq": str(get("SAVE_ALL_IQ", "0")).lower() in ("1", "true", "yes"),
+        "save_all_iq_max_mb": float(get("SAVE_ALL_IQ_MAX_MB", 500)),
         "silence_h": float(get("SILENCE_MAX_H", 13)),
         "input": get("INPUT"), "input_start": get("INPUT_START"),
         "workers": int(get("DECODE_WORKERS", 1)),
@@ -420,6 +429,8 @@ class Decoder:
 
     def burst(self, s):
         self.t_burst = s["t0"]
+        if self.c.get("save_all_iq"):
+            self._keep_iq(s)
         if s.get("lora") and self._lora(s):
             return
         if not s.get("homerider", True):
@@ -427,8 +438,11 @@ class Decoder:
         res = self._decode(s["iq"], s["centre"])
         # Each decoded burst names its module, so that a filtered log still tells a mistyped METER
         # from a module out of range.
-        log.debug("%sdecoding %.4f MHz: %s", "" if res is None else f"[{_sender(res[0], res[3])}] ",
-                  s["centre"] / 1e6, "nothing" if res is None else f"{len(res[0])} bytes, complete={res[2]}")
+        if log.isEnabledFor(logging.DEBUG):
+            # The bytes too: those of a frame to report it, those of a refused burst to tell what it is.
+            log.debug("%sdecoding %.4f MHz: %s", "" if res is None else f"[{_sender(res[0], res[3])}] ",
+                      s["centre"] / 1e6, f"nothing ({_read_as(self._demodulated(s['iq'], s['centre']))})"
+                      if res is None else f"{len(res[0])} bytes, complete={res[2]}: {res[0].hex()}")
         if res is None or not res[2]:
             a = self.pending
             if a and abs(a["centre"] - s["centre"]) < 20e3 and 0 <= s["i0"] - (a["i0"] + a["n"]) <= int(1.0 * self.c["rate"] / BLOCK):
@@ -549,6 +563,33 @@ class Decoder:
             json.dump(self.state, open(self.p_state, "w"))
         except OSError:
             log.warning("cannot write %s", self.p_state)
+
+    def _keep_iq(self, s):
+        """SAVE_ALL_IQ: the samples of every burst handed to the decoders, to replay those that do not
+        decode. Named after the time, so the oldest files are the first to go past the size limit."""
+        d = os.path.join(self.c["data"], "iq-all")
+        when = dt.datetime.fromtimestamp(s["t0"]).astimezone()
+        name = (f"{when:%Y%m%d-%H%M%S}-{when.microsecond // 1000:03d}_{s['centre'] / 1e6:.4f}M_"
+                f"{self.c['rate'] / 1e3:g}k.cu8")
+        try:
+            os.makedirs(d, exist_ok=True)
+            np.asarray(s["iq"], np.uint8).tofile(os.path.join(d, name))
+            sizes = {f: os.path.getsize(os.path.join(d, f)) for f in os.listdir(d) if f.endswith(".cu8")}
+            total, limit = sum(sizes.values()), self.c.get("save_all_iq_max_mb", 500) * 1e6
+            for f in sorted(sizes):
+                if total <= limit or f == name:
+                    break
+                os.remove(os.path.join(d, f))
+                total -= sizes[f]
+        except OSError as e:
+            log.warning("cannot keep the samples of a burst in %s: %s", d, e)
+
+    def _demodulated(self, iq, centre):
+        try:
+            return self._run(homerider.demodulated, iq, centre - self.c["freq"], self.c["rate"])
+        except Exception:                            # noqa: BLE001
+            log.exception("demodulation failed")
+            return []
 
     def _decode(self, iq, centre):
         try:

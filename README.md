@@ -142,6 +142,8 @@ services:
       MQTT_PREFIX: "${MQTT_PREFIX:-cyble2mqtt}"
       DISCOVERY_PREFIX: "${DISCOVERY_PREFIX:-homeassistant}"
       SAVE_IQ: "${SAVE_IQ:-0}"
+      SAVE_ALL_IQ: "${SAVE_ALL_IQ:-0}"
+      SAVE_ALL_IQ_MAX_MB: "${SAVE_ALL_IQ_MAX_MB:-500}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
       TZ: "${TZ:-Europe/Paris}"
       # Optional — correct dates in the Energy dashboard (see the section below)
@@ -348,7 +350,9 @@ it says `Homerider (decoded)`, see [Encrypted meters (family B)](#encrypted-mete
 | `DISCOVERY_PREFIX` | `homeassistant` | Home Assistant discovery prefix |
 | `SILENCE_MAX_H` | `13` | hours of silence before the "Module silent" alert |
 | `SAVE_IQ` | `0` | `1`: also keep the raw IQ of each frame from the module in `/data/iq/` (grows fast) |
-| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. `DEBUG` logs every burst and decoding attempt, the address of every module heard, and the bytes of a whole frame that names no module (never published or stored) |
+| `SAVE_ALL_IQ` | `0` | `1`: keep the raw IQ of every burst handed to the decoders, decoded or not, in `/data/iq-all/`. For troubleshooting: these files let a burst that does not decode be examined afterwards |
+| `SAVE_ALL_IQ_MAX_MB` | `500` | size limit of `/data/iq-all/`, in MB: past it, the oldest files are deleted. One second of signal takes 4.8 MB at 2.4 MS/s |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. `DEBUG` logs every burst and decoding attempt with the bytes read (those of the frame, or what each chip rate reads in a burst that is no frame), and the address of every module heard. None of it is published or stored |
 | `DECODE_WORKERS` | `1` | decoding processes; `0` decodes in the main process (riskier on a slow CPU) |
 | `THRESHOLD_DB` | `6` | burst-detection threshold above the noise floor |
 | `RTL_FREQ`, `RTL_RATE` | `868.0e6`, `2.4e6` | tuning; the band must cover 868.05–868.60 MHz, rate a multiple of 600 kHz. The LoRa frame comes on one of eight channels from 867.1 to 868.5 MHz: below 2.4 MS/s the band no longer covers them all |
