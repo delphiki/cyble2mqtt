@@ -1,3 +1,8 @@
+## 0.15.0
+
+- the index of record type D agrees with the utility's export
+- read the daily record of a Diehl module and name the record types that are not read
+
 ## 0.14.0
 
 - name the module on every decoded frame in the debug log
