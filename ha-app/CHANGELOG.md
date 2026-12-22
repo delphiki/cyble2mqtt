@@ -1,3 +1,8 @@
+## 0.16.0
+
+- keep the IQ of every burst (SAVE_ALL_IQ) and log the demodulated bytes
+- keep the list of supported meters generic
+
 ## 0.15.0
 
 - the index of record type D agrees with the utility's export
