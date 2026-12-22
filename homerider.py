@@ -173,6 +173,22 @@ def decode(iq_u8, offset_hz, rate):
     complete: all data bytes are there (the last block's check bytes are often cut off in direct frames).
     block_status: see _frame ('v' valid, 'r' repaired, 'x' wrong CRC, '?' unverifiable).
     """
+    for chips_s, by, status in _attempts(iq_u8, offset_hz, rate):
+        if len(by) >= 34 and by[2:4] == b"\x53\x22":
+            n = raw_length(by[0])
+            return by[:n], chips_s // 2, len(by) >= n - 2, status
+    return None
+
+
+def demodulated(iq_u8, offset_hz, rate):
+    """What each chip rate reads in a burst, whether or not it is a Homerider frame: to report a
+    burst that decode() refuses. Returns [(chips_s, bytes)], bytes being None without synchronisation."""
+    return [(chips_s, by) for chips_s, by, _ in _attempts(iq_u8, offset_hz, rate, every=True)]
+
+
+def _attempts(iq_u8, offset_hz, rate, every=False):
+    """Yields (chips_s, raw_bytes, block_status) for each chip rate that synchronises; with every,
+    also (chips_s, None, "") for one that does not."""
     raw = iq_u8.astype(np.float32) - 127.5
     x = raw[0::2] + 1j * raw[1::2]
     x = x * np.exp(-2j * np.pi * offset_hz / rate * np.arange(len(x), dtype=np.float32))
@@ -183,12 +199,10 @@ def decode(iq_u8, offset_hz, rate):
     for chips_s in ((4800, 19200) if duration > 1.2 else (19200, 4800)):
         chips = _soft(y, chips_s)
         if chips is None:
+            if every:
+                yield chips_s, None, ""
             continue
-        by, status = _frame(chips)
-        if len(by) >= 34 and by[2:4] == b"\x53\x22":
-            n = raw_length(by[0])
-            return by[:n], chips_s // 2, len(by) >= n - 2, status
-    return None
+        yield (chips_s, *_frame(chips))
 
 
 def payload(raw):

@@ -19,6 +19,7 @@ options:
   meter: ""
   rtl_gain: 32.8
   save_iq: false
+  save_all_iq: false
   log_level: INFO
   ha_stats: true
   ha_spread: false
@@ -34,6 +35,9 @@ schema:
   silence_max_h: float?
   decode_workers: int?
   save_iq: bool
+  # Troubleshooting: the raw IQ of every burst, decoded or not, in /data/iq-all/, up to a size limit.
+  save_all_iq: bool
+  save_all_iq_max_mb: float?
   # DEBUG also logs every burst and the address of the other modules heard.
   log_level: list(DEBUG|INFO|WARNING|ERROR)
   # MQTT: left empty, the Supervisor provides the broker (Mosquitto add-on). Set to override.

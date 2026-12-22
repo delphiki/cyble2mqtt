@@ -26,7 +26,8 @@ first). Full documentation: <https://github.com/delphiki/cyble2mqtt>.
 | `silence_max_h` | Hours of silence before the "Module silent" alert (default 13). |
 | `decode_workers` | Decoding processes (default 1; `0` decodes in the main process). |
 | `save_iq` | Keep the raw IQ of every frame in `/data/iq/` (grows fast). |
-| `log_level` | `INFO` by default. `DEBUG` also logs every burst, every decoding attempt and the address of the other modules heard (never published or stored): useful when nothing is received, to tell a mistyped address from a meter out of range. |
+| `save_all_iq`, `save_all_iq_max_mb` | Troubleshooting: keep the raw IQ of every burst handed to the decoders, decoded or not, in `/data/iq-all/`. Past the limit (default 500 MB) the oldest files are deleted. |
+| `log_level` | `INFO` by default. `DEBUG` also logs every burst, every decoding attempt with the bytes read, and the address of the other modules heard (never published or stored): useful when nothing is received, to tell a mistyped address from a meter out of range. |
 | `mqtt_host`, `mqtt_port`, `mqtt_user`, `mqtt_password` | Override the broker; left empty, the Supervisor's broker is used. |
 | `mqtt_prefix`, `discovery_prefix` | Topic root (default `cyble2mqtt`) and Home Assistant discovery prefix (default `homeassistant`). |
 | `ha_stats` | Write the index to long-term statistics for the Energy dashboard, dated on the real day. **On by default and needs no token** — the add-on talks to Home Assistant through the Supervisor. Set to `false` to disable. |
