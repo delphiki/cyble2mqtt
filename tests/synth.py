@@ -162,6 +162,20 @@ def lora_payload(index_l=INDEX_L, yesterday_l=YESTERDAY_L, hour=8, counter=5, me
 MONTH_DAILY_L = [216 + 37 * d % 900 for d in range(30)]   # fictional daily consumptions of a 30-day month
 
 
+def diehl_record(index_l=1405145, yesterday_l=217, consumption_2d_l=521, consumption_16d_l=7673, counter=15,
+                 record_type=0x0D):
+    """A record of type D, as a Diehl HRL-c-G3 module sends it in a short frame, laid out like a LoRa
+    frame (only bytes 14..64 matter): the index at midnight and three running consumptions."""
+    p = bytearray(65)
+    p[14] = (counter << 4) | record_type
+    p[18] = 0x08
+    p[23:27] = index_l.to_bytes(4, "little")
+    p[27:29] = yesterday_l.to_bytes(2, "little")
+    p[29:31] = consumption_2d_l.to_bytes(2, "little")
+    p[31:33] = consumption_16d_l.to_bytes(2, "little")
+    return bytes(p)
+
+
 def lora_monthly_payload(month=11, daily_l=None, offset_l=105, counter=8, meter=METER):
     """The monthly frame: month number, then 31 twelve-bit values (litres of each day, minus an
     offset; 0 for a day the month does not have), then the offset, doubled."""
