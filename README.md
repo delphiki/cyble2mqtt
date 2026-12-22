@@ -285,16 +285,18 @@ Whether its figures are read depends on the record it sends.
 
 | Radio module | Meter | What it sends | Index and consumption |
 |---|---|---|---|
-| Itron Cyble G3-ITR, family A | Itron | LoRa frame + long Homerider frame | **verified** to the litre against the utility's figures (author's meter) |
-| Itron Cyble G3-ITR, family B | Itron | long Homerider frame only | **experimental**: consistent over 18 modules, never compared with a utility's figures |
-| a module sending the short Homerider frame with the family-A records (model not known) | not known | short Homerider frame | **likely**: two frames of one module |
-| Diehl Metering HRL-c-G3 868 MHz | Diehl / Sappel | short Homerider frame, record type `D`, no LoRa | **experimental**: one frame of one module. The index agrees with the utility's export (703 L more than its figure of three to four days before, for 217 and 304 L on the last two days); no day could be checked to the litre |
+| Itron Cyble G3-ITR, family A | Itron | LoRa frame + long Homerider frame | **verified** to the litre against a utility's figures |
+| Itron Cyble G3-ITR, family B | Itron | long Homerider frame only | **experimental** |
+| Diehl Metering HRL-c-G3 868 MHz | Diehl / Sappel | short Homerider frame, no LoRa | **experimental** |
+
+*Experimental* means the layout was worked out from the frames and not checked to the litre against a
+utility's figures. What each reading rests on is in [FRAMES.md](FRAMES.md).
 
 Yours is not in the list, or shows no index? The frame is still received whole if the module speaks
 Homerider. Look at the **Frame type** sensor: its `record_type` attribute names the record, and when that
 type is not read the program says so in the log and puts the record, ready to be read by a human, in the
 `record` field of `cyble2mqtt/<address>/frame`. Open an issue with the reference printed on the module and
-that message: this is how the Diehl module got in.
+that message.
 
 In Home Assistant the device is shown as an Itron Cyble G3-ITR until a record only another make sends has
 been read; it is then renamed (Diehl Metering HRL-c-G3).
