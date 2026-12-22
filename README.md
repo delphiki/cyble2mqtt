@@ -288,7 +288,7 @@ Whether its figures are read depends on the record it sends.
 | Itron Cyble G3-ITR, family A | Itron | LoRa frame + long Homerider frame | **verified** to the litre against the utility's figures (author's meter) |
 | Itron Cyble G3-ITR, family B | Itron | long Homerider frame only | **experimental**: consistent over 18 modules, never compared with a utility's figures |
 | a module sending the short Homerider frame with the family-A records (model not known) | not known | short Homerider frame | **likely**: two frames of one module |
-| Diehl Metering HRL-c-G3 868 MHz | Diehl / Sappel | short Homerider frame, record type `D`, no LoRa | **experimental**: one frame of one module; its owner found the figures plausible, nothing was compared with a utility's figures |
+| Diehl Metering HRL-c-G3 868 MHz | Diehl / Sappel | short Homerider frame, record type `D`, no LoRa | **experimental**: one frame of one module. The index agrees with the utility's export (703 L more than its figure of three to four days before, for 217 and 304 L on the last two days); no day could be checked to the litre |
 
 Yours is not in the list, or shows no index? The frame is still received whole if the module speaks
 Homerider. Look at the **Frame type** sensor: its `record_type` attribute names the record, and when that

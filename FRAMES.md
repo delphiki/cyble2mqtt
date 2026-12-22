@@ -213,17 +213,21 @@ has `40` and `33`), so the header does not tell this make apart: the record type
 | 14, high nibble | transmission counter | consistent | read |
 | 14, low nibble | record type `D` | consistent | read |
 | 18 | `08` | – | – |
-| 23–26 | **index at midnight**, litres | hypothesis | read: Index |
+| 23–26 | **index at midnight**, litres | consistent | read: Index |
 | 27–28 | yesterday's consumption | hypothesis | read |
 | 29–30 | consumption of the last two days | hypothesis | read |
 | 31–32 | consumption of the last 16 days | hypothesis | read |
 | 33–64 | not worked out | – | – |
 
-**Hypothesis**: one frame of one module. The layout is that of the type-A record with the index one byte
-further and yesterday's consumption on two bytes; the three consumptions grow with the period and the
-owner found the index of the right order. Nothing was compared with a utility's figure, "at midnight" and
-the litre are assumed, and no second frame showed the index moving by yesterday's consumption. A record
-whose consumptions do not grow with the period is refused.
+One frame of one module. The layout is that of the type-A record with the index one byte further and
+yesterday's consumption on two bytes, and the three consumptions grow with the period.
+
+The **index** and the litre are consistent with the utility's export: the index read at midnight on the
+22nd is 703 L above the utility's figure for the 18th, where the frame gives 217 and 304 L for the two
+days before. No day could be checked to the litre, "at midnight" is assumed, and the three consumptions
+remain a **hypothesis**: no second frame showed the index moving by yesterday's consumption, and the
+16-day total was not compared with the export. A record whose consumptions do not grow with the period is
+refused.
 
 ---
 

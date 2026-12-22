@@ -234,9 +234,10 @@ def read_diehl_record(p):
     which sends no LoRa frame. p is indexed like the LoRa frame. The layout follows the daily record
     of type A, with the index one byte further and yesterday's consumption on two bytes.
 
-    EXPERIMENTAL: worked out from a single frame of one module. Its owner found the index of the
-    right order and the consumptions plausible; nothing was compared with a utility's figure, and
-    the litre is assumed. Bytes 33-64 are not read. As nothing else vouches for the layout, a record
+    EXPERIMENTAL: worked out from a single frame of one module. The index agrees with the utility's
+    export (703 L above its figure of three to four days before, for 217 and 304 L on the last two
+    days); no day was checked to the litre and the consumptions rest on the layout alone. Bytes
+    33-64 are not read. As nothing else vouches for the layout, a record
     whose consumptions do not grow with the period is refused.
     """
     if p[14] & 0x0F != DIEHL_DAILY:
