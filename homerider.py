@@ -229,7 +229,7 @@ def frame_type(s):
     Repeaters copy the whole frame; they only change bytes 4-9 (their address), 20-21 and 36-37.
     """
     if is_short(s):
-        return "daily" if s[23] & 0x0F == lora.DAILY else "other"
+        return "daily" if s[23] & 0x0F in (lora.DAILY, lora.DIEHL_DAILY) else "other"
     if len(s) < 234:
         # the length byte tells a frame cut short from a whole one of a length never worked out
         return "unknown" if s and len(s) == s[0] + 1 else "incomplete"
@@ -413,7 +413,17 @@ def decode_daily(s):
     interleaving, not a cipher.
     """
     p = _record(s)
-    return lora.read_record(p) if p else None
+    if not p:
+        return None
+    # type D was only ever seen in a short frame: it is not looked for in a long one
+    return lora.read_record(p) or (lora.read_diehl_record(p) if is_short(s) else None)
+
+
+def record_type(s):
+    """The type of the record a payload carries, as a letter ('A' daily, 'B' configuration,
+    'C' monthly, 'D' daily of a Diehl module...), or None on a family-B frame, which has no such type."""
+    p = _record(s)
+    return f"{p[14] & 0x0F:X}" if p else None
 
 
 def _is_family_b(app):
@@ -537,6 +547,8 @@ def decode_from_copies(copies):
         daily           : decode_daily() if the blocks holding the reading survived, else None;
                           the fields held by other blocks are left out if those did not survive
         monthly         : decode_monthly() if all the blocks of the record survived, else None
+        record_type     : record_type() if the block holding it survived, else None
+        record          : bytes 14..64 of the record if all its blocks survived, else None
         family_b        : read_family_b() if the first three pairs of blocks survived, else None;
                           its hourly profile is left out if the fourth pair did not survive
         short           : True for the 138-byte form of the frame (see is_short)
@@ -554,7 +566,7 @@ def decode_from_copies(copies):
         for key, pair in (("counter", _COUNTER_PAIR), ("temperature_history_dc", _HISTORY_PAIR),
                           ("temperature_dc", _LATEST_PAIR)):
             if not _part_ok(p, s, pair):
-                del daily[key]
+                daily.pop(key, None)                 # a record of type D holds no temperature
     # the monthly record fills LoRa bytes 14-64: every pair of blocks from the counter's to the last
     whole = all(_part_ok(p, s, pair) for pair in range(_COUNTER_PAIR, 6))
     monthly = decode_monthly(p) if whole else None
@@ -568,6 +580,11 @@ def decode_from_copies(copies):
         ftype = "damaged"
     else:
         ftype = "monthly" if monthly else frame_type(p)
+    if ftype == "daily" and short and not daily and typed and _part_ok(p, s, _READING_PAIR):
+        ftype = "other"                              # the type of a daily record, but not its content
+    # the type sits with the transmission counter; the whole record is only handed over if every
+    # block of it survived, for a type that is not read to be reported as it is
+    rtype = record_type(p) if _part_ok(p, s, _COUNTER_PAIR) and (short or len(p) >= APPLICATION_START + 192) else None
     return {
         "payload": p,
         "status": s,
@@ -577,6 +594,8 @@ def decode_from_copies(copies):
         "monthly": monthly,
         "family_b": family_b,
         "short": short,
+        "record_type": rtype,
+        "record": _record(p)[14:65] if rtype and whole else None,
     }
 
 

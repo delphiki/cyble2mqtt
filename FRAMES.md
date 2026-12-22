@@ -77,7 +77,7 @@ The first byte gives the length (payload length minus one), and so the form of t
 | Length byte | Payload | Blocks | Application bytes | Carries |
 |---|---|---|---|---|
 | `e9` | 234 | 15 | 96 | every record of family A; the reading record of family B |
-| `89` | 138 | 9 | 48 | **short frame**: a family-A record without what precedes it |
+| `89` | 138 | 9 | 48 | **short frame**: a family-A record, or a [record of type D](#daily-record-of-a-diehl-module-type-d), without what precedes it |
 | `c9` | 202 | 13 | 80 | family B [history frame](#history-frame) |
 | anything else | | | | not read: reported as `unknown` |
 
@@ -116,7 +116,8 @@ author's module (1776 of 1776), and the application bytes equal the LoRa record 
 received both ways (26 of 26).
 
 **Short frame.** Bytes 14–17 of the record sit in the header, at payload bytes 23, 22, 25, 24; bytes 18–64
-follow in three pairs of blocks. Likely: worked out from two frames of one module.
+follow in three pairs of blocks. Likely: worked out from two frames of one module; the parity also holds
+on the three pairs of a frame of a second module, of another make (Diehl, record type D).
 
 ---
 
@@ -200,6 +201,33 @@ less one (0 if a day used nothing). Verified on two months of the author's meter
 
 Seen once on the author's module and once on another. It holds no volume; the sequence `02 6e 01` of the
 application header appears in it. Not read.
+
+### Daily record of a Diehl module (type D)
+
+Sent in a **short** frame by a Diehl Metering HRL-c-G3 868 MHz module (on a Diehl/Sappel meter), which
+sends no LoRa frame. Its header has byte 18 = `30` and byte 24 = `03`, as on family-B modules (family A
+has `40` and `33`), so the header does not tell this make apart: the record type does. Positions are those of the LoRa frame, as for the other records.
+
+| Bytes | Content | Confidence | |
+|---|---|---|---|
+| 14, high nibble | transmission counter | consistent | read |
+| 14, low nibble | record type `D` | consistent | read |
+| 18 | `08` | – | – |
+| 23–26 | **index at midnight**, litres | consistent | read: Index |
+| 27–28 | yesterday's consumption | hypothesis | read |
+| 29–30 | consumption of the last two days | hypothesis | read |
+| 31–32 | consumption of the last 16 days | hypothesis | read |
+| 33–64 | not worked out | – | – |
+
+One frame of one module. The layout is that of the type-A record with the index one byte further and
+yesterday's consumption on two bytes, and the three consumptions grow with the period.
+
+The **index** and the litre are consistent with the utility's export: the index read at midnight on the
+22nd is 703 L above the utility's figure for the 18th, where the frame gives 217 and 304 L for the two
+days before. No day could be checked to the litre, "at midnight" is assumed, and the three consumptions
+remain a **hypothesis**: no second frame showed the index moving by yesterday's consumption, and the
+16-day total was not compared with the export. A record whose consumptions do not grow with the period is
+refused.
 
 ---
 

@@ -108,6 +108,7 @@ class Output:
     def __init__(self, c):
         self.c, self.base = c, f"{c['prefix']}/{c['meter']}"
         self.client = None
+        self.module = None                           # the make of the module, once a record tells it
         if not c["mqtt_host"]:
             log.warning("MQTT_HOST is empty: messages are only written to the log")
             return
@@ -134,10 +135,18 @@ class Output:
         self.announce()
         self.pub(f"{self.base}/availability", "online")
 
+    def set_module(self, module):
+        """Names the device after the make a record gave away, and announces the entities again so
+        that Home Assistant takes the new name."""
+        if module != self.module:
+            self.module = module
+            self.announce()
+
     def _device(self):
         a = self.c["meter"]
+        maker, model = MODULES.get(self.module, MODULES[None])
         return {"identifiers": [f"cyble_{a}"], "name": "Water meter",
-                "manufacturer": "Itron", "model": "Cyble G3-ITR (Homerider)",
+                "manufacturer": maker, "model": model,
                 "serial_number": _address(a), "sw_version": f"cyble2mqtt {VERSION}"}
 
     def _entity(self, comp, obj, conf):
@@ -221,6 +230,13 @@ class Output:
 def _address(a):
     """Module address the way it is printed on the label and written in METER: 1234 5678 9ABC."""
     return " ".join([a[0:4], a[4:8], a[8:12]]).upper()
+
+
+# What Home Assistant shows as the device. Nothing in the header tells the make of a module: it is an
+# Itron Cyble until a record of a type only another make sends has been read.
+MODULES = {None: ("Itron", "Cyble G3-ITR (Homerider)"), "diehl": ("Diehl Metering", "HRL-c-G3 (Homerider)")}
+
+KNOWN_UNREAD = {f"{lora.CONFIGURATION:X}"}   # record types seen and left unread on purpose: no warning
 
 
 def _sender(raw, blocks):
@@ -387,6 +403,8 @@ class Decoder:
             self.state = json.load(open(self.p_state))
         except (OSError, ValueError):
             self.state = {}
+        if self.state.get("module"):
+            self.out.set_module(self.state["module"])
         self.hastats = hastats.HAStats(c) if c.get("ha_url") and c.get("ha_token") else None
         self.stat_thread = None      # last statistics push (see _push_stat_soon)
         self.pending = None          # undecoded burst, maybe the first half of a split frame
@@ -587,17 +605,30 @@ class Decoder:
         when = dt.datetime.fromtimestamp(e["t0"]).astimezone().isoformat(timespec="seconds")
         state = {"last_transmission": when, "signal": d["level"] if d else None,
                  "signal_relay": r["level"] if r else None, "transmission_counter": ref["h"]["counter"],
-                 "radio_path": path, "frame_type": ftype,
+                 "radio_path": path, "frame_type": ftype, "record_type": info["record_type"],
                  "meter_mode": mode, "family": fam, "has_lora": has_lora}
         base = self.out.base
         self.out.pub(f"{base}/state", state)
-        self.out.pub(f"{base}/frame", {"direct": d["raw"].hex() if d else None,
-                                       "relayed": r["raw"].hex() if r else None,
-                                       "direct_blocks": d["blocks"] if d else None,
-                                       "relayed_blocks": r["blocks"] if r else None,
-                                       "repeater": r["h"]["repeater"] if r else None, "time": when})
+        frame = {"direct": d["raw"].hex() if d else None, "relayed": r["raw"].hex() if r else None,
+                 "direct_blocks": d["blocks"] if d else None, "relayed_blocks": r["blocks"] if r else None,
+                 "repeater": r["h"]["repeater"] if r else None, "time": when,
+                 "record_type": info["record_type"]}
+        # A record that is received whole but not read: say so, and hand it over de-interleaved, so
+        # that the owner of a module never seen knows why there is no index and what to report.
+        unread = info["record"] and not (info["daily"] or info["monthly"])
+        if unread:
+            frame["record"] = info["record"].hex()
+            if info["record_type"] not in KNOWN_UNREAD:
+                log.warning("record type %s is not read by this version: no index from this frame. Please "
+                            "report it with your module's reference and these bytes: %s",
+                            info["record_type"], frame["record"])
+        self.out.pub(f"{base}/frame", frame)
         self.state.update(last=max(self.state.get("last") or 0, e["t0"]), published=state)
         self._save()
+        if info["daily"] and info["record_type"] == f"{lora.DIEHL_DAILY:X}" and self.state.get("module") != "diehl":
+            self.state["module"] = "diehl"           # kept: the device keeps its name over a restart
+            self._save()
+            self.out.set_module("diehl")
         if info["daily"]:
             self._homerider_reading(info["daily"], e["t0"], ref, has_lora)
         if info["monthly"]:

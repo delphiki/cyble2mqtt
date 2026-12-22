@@ -13,7 +13,7 @@ published figures **to the litre**.
 > is fully supported and verified to the litre. Modules that only send the Homerider frame (family B) carry
 > another record; its index and consumptions are decoded too, but that path is **experimental** — worked out
 > from the frames alone, never checked against a utility's figures. See
-> [Is my meter supported?](#is-my-meter-supported)
+> [Supported water meters](#supported-water-meters) and [Is my meter supported?](#is-my-meter-supported)
 
 ---
 
@@ -24,6 +24,7 @@ published figures **to the litre**.
 - [Installation](#installation)
 - [What shows up in Home Assistant](#what-shows-up-in-home-assistant)
 - [Correct dates in the Energy dashboard](#correct-dates-in-the-energy-dashboard-optional)
+- [Supported water meters](#supported-water-meters)
 - [Is my meter supported?](#is-my-meter-supported)
 - [Configuration reference](#configuration-reference)
 - [Small machines](#small-machines)
@@ -276,6 +277,28 @@ docker compose exec cyble2mqtt python3 hastats.py --backfill --reset --spread
 
 ---
 
+## Supported water meters
+
+What matters is the **radio module** clipped on the meter, not the meter itself: any module that speaks
+Homerider (wM-Bus mode R2 at 868 MHz, manufacturer code `5322` at the start of its address) is received.
+Whether its figures are read depends on the record it sends.
+
+| Radio module | Meter | What it sends | Index and consumption |
+|---|---|---|---|
+| Itron Cyble G3-ITR, family A | Itron | LoRa frame + long Homerider frame | **verified** to the litre against the utility's figures (author's meter) |
+| Itron Cyble G3-ITR, family B | Itron | long Homerider frame only | **experimental**: consistent over 18 modules, never compared with a utility's figures |
+| a module sending the short Homerider frame with the family-A records (model not known) | not known | short Homerider frame | **likely**: two frames of one module |
+| Diehl Metering HRL-c-G3 868 MHz | Diehl / Sappel | short Homerider frame, record type `D`, no LoRa | **experimental**: one frame of one module. The index agrees with the utility's export (703 L more than its figure of three to four days before, for 217 and 304 L on the last two days); no day could be checked to the litre |
+
+Yours is not in the list, or shows no index? The frame is still received whole if the module speaks
+Homerider. Look at the **Frame type** sensor: its `record_type` attribute names the record, and when that
+type is not read the program says so in the log and puts the record, ready to be read by a human, in the
+`record` field of `cyble2mqtt/<address>/frame`. Open an issue with the reference printed on the module and
+that message: this is how the Diehl module got in.
+
+In Home Assistant the device is shown as an Itron Cyble G3-ITR until a record only another make sends has
+been read; it is then renamed (Diehl Metering HRL-c-G3).
+
 ## Is my meter supported?
 
 There are two families of modules:
@@ -319,7 +342,7 @@ it says `Homerider (decoded)`, see [Encrypted meters (family B)](#encrypted-mete
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MQTT_PREFIX` | `cyble2mqtt` | topic root: `cyble2mqtt/<address>/reading`, `/homerider`, `/monthly`, `/state`, `/frame`, `/silent`, `/availability` |
+| `MQTT_PREFIX` | `cyble2mqtt` | topic root: `cyble2mqtt/<address>/reading`, `/homerider`, `/monthly`, `/state` and `/frame` (both with `record_type`: `A` daily, `B` configuration, `C` monthly, `D` daily of a Diehl module; `/frame` holds the raw frames, plus `record`, the de-interleaved record in hex, when its type is not read), `/silent`, `/availability` |
 | `DISCOVERY_PREFIX` | `homeassistant` | Home Assistant discovery prefix |
 | `SILENCE_MAX_H` | `13` | hours of silence before the "Module silent" alert |
 | `SAVE_IQ` | `0` | `1`: also keep the raw IQ of each frame from the module in `/data/iq/` (grows fast) |

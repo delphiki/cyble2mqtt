@@ -189,6 +189,8 @@ def decode(iq_u8, centre_hz, rate):
 
 
 DAILY, MONTHLY = 0x0A, 0x0C     # record type, low nibble of byte 14
+CONFIGURATION = 0x0B            # seen, holds no volume: not read
+DIEHL_DAILY = 0x0D              # the daily record of a Diehl HRL-c-G3 module (see read_diehl_record)
 
 
 NO_TEMPERATURE = 213            # stored instead of a temperature on a day without any water used
@@ -222,6 +224,33 @@ def read_record(p):
         "consumption_16d_l": int.from_bytes(p[32:34], "little"),  # the 16 days before this midnight
         "temperature_dc": None if p[56] == NO_TEMPERATURE and not yesterday_l else p[56],
         "temperature_history_dc": [p[38], p[39], p[40]],
+    }
+
+
+def read_diehl_record(p):
+    """Fields of the record of type D, or None if this is another record type.
+
+    Sent in a short Homerider frame by a Diehl Metering HRL-c-G3 module (on a Diehl/Sappel meter),
+    which sends no LoRa frame. p is indexed like the LoRa frame. The layout follows the daily record
+    of type A, with the index one byte further and yesterday's consumption on two bytes.
+
+    EXPERIMENTAL: worked out from a single frame of one module. The index agrees with the utility's
+    export (703 L above its figure of three to four days before, for 217 and 304 L on the last two
+    days); no day was checked to the litre and the consumptions rest on the layout alone. Bytes
+    33-64 are not read. As nothing else vouches for the layout, a record
+    whose consumptions do not grow with the period is refused.
+    """
+    if p[14] & 0x0F != DIEHL_DAILY:
+        return None
+    yesterday_l, two_days_l, sixteen_days_l = (int.from_bytes(p[i:i + 2], "little") for i in (27, 29, 31))
+    if not yesterday_l <= two_days_l <= sixteen_days_l:
+        return None
+    return {
+        "counter": p[14] >> 4,
+        "index_l": struct.unpack("<I", p[23:27])[0],
+        "yesterday_l": yesterday_l,
+        "consumption_2d_l": two_days_l,
+        "consumption_16d_l": sixteen_days_l,
     }
 
 
