@@ -227,6 +227,23 @@ class HomeriderFamilyB(unittest.TestCase):
         self.assertEqual((rec["today_l"], rec["yesterday_l"], rec["day_before_l"]), (229, 270, 286))
         self.assertEqual(rec["history_l"], [207, 185, 501])      # the three days before those
 
+    def test_byte_57_not_byte_3_tells_the_days_layout(self):
+        # seen on three modules: byte 3 = 0, yet the record holds today and the days before
+        app = synth.family_b_application(variant=0, days=True, index_l=2563053, since_1d_l=499, since_2d_l=785,
+                                         today_l=229, history_l=(207, 185, 501))
+        rec = homerider.read_family_b(app)
+        self.assertEqual((rec["today_l"], rec["yesterday_l"]), (229, 270))
+        self.assertEqual(rec["history_l"], [207, 185, 501])
+        self.assertNotIn("hourly_l", rec)                        # not 24 hours made up from those bytes
+        self.assertNotIn("window_l", rec)
+
+    def test_byte_57_not_byte_3_tells_the_hourly_layout(self):
+        # seen on two modules: byte 3 = 4, yet the record holds a 24 h total and its hourly shares
+        rec = homerider.read_family_b(synth.family_b_application(variant=4, days=False))
+        self.assertEqual(rec["window_l"], sum(synth.HOURLY_L))
+        self.assertEqual(len(rec["hourly_l"]), 24)
+        self.assertNotIn("today_l", rec)
+
     def test_profile_lag_is_found_from_what_was_used_between_two_transmissions(self):
         # the profile is the 24 h that end 0, 1 or 11 h before the transmission: what the index gained
         # between the two transmissions before this one is the sum of 12 of its hours

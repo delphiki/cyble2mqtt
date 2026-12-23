@@ -748,10 +748,10 @@ class Decoder:
               "index_midnight_time": (midnight - dt.timedelta(days=1)).isoformat(timespec="seconds"),
               "day_before_l": rec["day_before_l"],
               "received": when.isoformat(timespec="seconds")}
-        for key in ("today_l", "yesterday_l", "history_l"):      # variant 4 only
+        for key in ("today_l", "yesterday_l", "history_l"):      # days layout only
             if key in rec:
                 hr[key] = rec[key]
-        if "hourly_l" in rec:                                    # variant 0 only
+        if "hourly_l" in rec:                                    # hourly layout only
             lag = self._profile_lag(rec, t0)
             if lag is not None:
                 hr["hourly_l"] = rec["hourly_l"]

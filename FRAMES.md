@@ -234,7 +234,12 @@ refused.
 ## Family B
 
 No LoRa frame. The 96 application bytes of the long Homerider frame start with `08 .. .. vv .. 63 fd`,
-where byte 3 (`vv`) is the **variant** of the record: `00` or `04`.
+and come in two **variants**, named here `00` and `04` after the value byte 3 (`vv`) has on most frames
+of each. Byte 3 is not what tells them apart, though: byte 57 is, `ff` on variant `04` and an hour's volume
+on variant `00`, where `ff` cannot occur (it would be more than the whole window). On 171 frames, byte 3
+disagrees with byte 57 on 5, from 5 modules: 3 frames with byte 3 = `00` hold the days of variant `04`
+(plausible volumes where the hourly reading gives one hour above the whole day), 2 with byte 3 = `04` hold
+24 hourly volumes that add up to their window. What byte 3 is on those is not known.
 
 Everything here is **consistent** at best: these modules publish nothing in clear and their owners' bills
 are not known, so nothing could be compared with a utility's figure, and the litre is assumed.
@@ -251,7 +256,7 @@ Positions are those of the application bytes.
 
 | Bytes | Variant | Content | Confidence | |
 |---|---|---|---|---|
-| 0–6 | both | `08 .. .. vv .. 63 fd`; byte 3 is the variant | consistent | read |
+| 0–6 | both | `08 .. .. vv .. 63 fd`; byte 3 usually follows the variant, see above | consistent | read |
 | 7–10 | both | **index at the moment of transmission** | consistent | read: Index |
 | 11–12 | `00` | the module's clock: time since midnight, in units of 900/512 s (it runs 1 to 6 minutes late) | consistent | – |
 | 13–15 | both | used since the midnight that started yesterday | consistent | read |
@@ -263,6 +268,7 @@ Positions are those of the application bytes.
 | 29–31 | `04` | used since this morning's midnight | consistent | read |
 | 32–40 | `04` | the consumption of the three days before the day before yesterday | consistent | read |
 | 44–46 | `04` | byte 72 as it was 2, 3 and 4 days earlier | likely | – |
+| 57 | `04` | `ff`: what marks this variant | consistent (171 frames) | read |
 | 28–31 | `00` | **used over a 24-hour window** | consistent | read |
 | 32–33 | `00` | zeros | | – |
 | 34–57 | `00` | **24 hourly volumes** of that window, oldest first | consistent | read |
