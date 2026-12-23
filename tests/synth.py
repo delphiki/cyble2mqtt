@@ -62,18 +62,22 @@ def profile_codes(hourly_l):
 
 
 def family_b_application(variant=0, index_l=2563848, since_1d_l=499, since_2d_l=785, today_l=229,
-                         history_l=(207, 185, 501), hourly_l=HOURLY_L):
-    """The 96 application bytes of a module that sends no LoRa frame: the index when it transmits,
-    what was used since the last two midnights and, on variant 4 only, since this morning's midnight
-    and on the three days before those. Variant 0 holds a 24 h total and its 24 hourly shares."""
+                         history_l=(207, 185, 501), hourly_l=HOURLY_L, days=None):
+    """The 96 application bytes of a module that sends no LoRa frame: the index when it transmits and
+    what was used since the last two midnights. Then one of two layouts, told apart by byte 57: the
+    days one (`ff` there: used since this morning's midnight and on the three days before those) or
+    the hourly one (a 24 h total and its 24 hourly shares). Byte 3 (`variant`) usually goes with the
+    layout, 4 with the days one, but not always: days= sets the layout apart from it."""
+    days = variant == 4 if days is None else days
     app = bytearray(96)
     app[0:7] = bytes([0x08, 0, 0, variant, 0x20, 0x63, 0xfd])
     app[7:11] = index_l.to_bytes(4, "little")
     app[13:16] = since_1d_l.to_bytes(3, "little")
     app[16:19] = since_1d_l.to_bytes(3, "little")
     app[19:22] = since_2d_l.to_bytes(3, "little")
-    if variant == 4:
+    if days:
         app[28] = 14
+        app[57] = 0xff
         app[29:32] = today_l.to_bytes(3, "little")
         for i, v in enumerate(history_l):
             app[32 + 3 * i:35 + 3 * i] = v.to_bytes(3, "little")

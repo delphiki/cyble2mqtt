@@ -313,9 +313,9 @@ There are two families of modules:
   **another record**: the index *at the moment of transmission* (not at midnight) and what was used since the
   last two midnights. cyble2mqtt publishes the **Index** from it and, on `cyble2mqtt/<address>/homerider`, the
   index at yesterday's midnight (`index_midnight_l`) and the consumption of the day before yesterday
-  (`day_before_l`). **Consumption yesterday** is only there on one variant of the record (byte 3 = `04`, which
+  (`day_before_l`). **Consumption yesterday** is only there on one variant of the record (byte 57 = `ff`, which
   also gives `today_l` and three more days in `history_l`); on the other variant yesterday's figure is not in
-  the frame and shows a day later as `day_before_l`. That other variant (byte 3 = `00`) carries instead an
+  the frame and shows a day later as `day_before_l`. That other variant carries instead an
   **hourly profile**: `hourly_l`, the litres used in each of 24 consecutive hours, oldest first, the last one
   ending at `hourly_end`. The hours are those of the module's own schedule (a module that transmits at 11:29
   counts from :29 to :29) and each value is good to about 2 %. The 24 hours end 0, 1 or 11 hours before
@@ -511,7 +511,8 @@ record, and its daily and monthly records are read.
 
   | Application bytes | Content |
   |---|---|
-  | 3 | variant (`00` on 14 modules, `04` on 4) |
+  | 3 | usually `00` on one variant of the record and `04` on the other, hence their names below; not always |
+  | 57 | what tells the variants apart: `ff` on variant `04`, an hour's volume on variant `00` |
   | 7–10 | index at the moment of transmission |
   | 11–12 | variant `00`: the module's clock, time since midnight in units of 900/512 s (it runs 1 to 6 minutes late on the modules heard) |
   | 13–15 | used since the midnight that started yesterday |

@@ -453,14 +453,17 @@ def read_family_b(app):
         7-10   index
         13-15  used since the midnight that started yesterday  -> index_midnight_l = index - this
         19-21  used since the midnight before that             -> day_before_l = this - the former
-    Byte 3 tells two variants apart. On variant 4 only:
+    The rest comes in two layouts, told apart by byte 57. `ff` there (no hour can be coded so: it
+    would be more than the whole window) marks the days layout:
         29-31  used since this morning's midnight              -> yesterday_l = bytes 13-15 - this
         32-40  the three days before those (history_l)
-    On variant 0 the whole of yesterday is not in the frame: it shows a day later, as day_before_l.
-    Variant 0 holds instead what was used over 24 hours, and how it splits between them:
+    Otherwise the whole of yesterday is not in the frame: it shows a day later, as day_before_l. The
+    record holds instead what was used over 24 hours, and how it splits between them:
         28-31  used over a 24 h window                         -> window_l
         34-57  one byte per hour of that window, oldest first  -> hourly_l (see hourly_profile)
     The window does not end at the transmission on every module: see profile_lag().
+    Byte 3 (variant) is 4 on most records of the days layout and 0 on most of the other, but not on
+    all (5 of 171 frames, on 5 modules): it is reported, not relied upon.
 
     Worked out from the internal consistency of 18 modules over five days (the two transmissions of
     a day share one midnight reference, 41/41; the references of consecutive days differ by
@@ -476,13 +479,13 @@ def read_family_b(app):
     rec = {"variant": app[3], "index_l": index_l, "since_midnight_1d_l": since_1d,
            "since_midnight_2d_l": since_2d, "index_midnight_l": index_l - since_1d,
            "day_before_l": since_2d - since_1d}
-    if app[3] == 4:
+    if app[57] == 0xFF:
         today = int.from_bytes(app[29:32], "little")
         if today > since_1d:
             return None
         rec.update(today_l=today, yesterday_l=since_1d - today,
                    history_l=[int.from_bytes(app[i:i + 3], "little") for i in (32, 35, 38)])
-    elif app[3] == 0:
+    else:
         rec["window_l"] = int.from_bytes(app[28:32], "little")
         hourly = hourly_profile(rec["window_l"], app[34:58])
         if hourly:
