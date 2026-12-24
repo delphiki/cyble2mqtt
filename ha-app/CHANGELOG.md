@@ -1,3 +1,8 @@
+## 0.16.1
+
+- read a copy relayed by a repeater of another address series
+- tell the two family-B record layouts apart by byte 57, not byte 3
+
 ## 0.16.0
 
 - keep the IQ of every burst (SAVE_ALL_IQ) and log the demodulated bytes
