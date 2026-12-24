@@ -88,11 +88,11 @@ The first byte gives the length (payload length minus one), and so the form of t
 | 0 | length | verified | read |
 | 1 | `44` (wM-Bus C field) | constant | – |
 | 2–3 | manufacturer `53 22` (HRS) | verified | read |
-| 4–9 | address of the **sender**: the module or, on a relayed copy, the repeater (`18 ca …`) | verified | read |
+| 4–9 | address of the **sender**: the module or, on a relayed copy, the repeater (`18 ca …`; `18 c9 …` seen once) | verified | read |
 | 10 | `53` (CI field: a proprietary transport, no public tool decodes it) | constant | – |
 | 11 | `a0` | constant | – |
 | 12–19 | address of the **meter concerned**, reordered: bytes 12, 15, 14, 17, 16, 19 | verified | read |
-| 20–21 | `00 88` direct, `00 89` relayed (bit 0 of byte 21 = relayed) | consistent | – |
+| 20–21 | `00 88` direct, `00 89` relayed (bit 0 of byte 21 = relayed); `00 09` on the one copy relayed by an `18 c9` repeater | consistent | read |
 | 22 | checksum (polynomial not identified) | unknown | – |
 | 23, high nibble | transmission counter, +1 at each transmission | verified | read |
 | 23, low nibble | family marker (`8` = A, `6` = B); on a short frame, the record type | consistent | read |
@@ -332,5 +332,10 @@ Same length as the reading frame; its application bytes start with fifteen const
 A repeater (address `18 ca …`) sends, about 4 s after a module, a copy of its frame at 19.2 kchips/s
 around 868.43–868.56 MHz. The copy is identical block for block except in the header: bytes 4–9 (the
 repeater's own address), 20–21 and 36–37. cyble2mqtt combines the two copies block by block.
+
+One copy came from a repeater of another series: address `18 c9 …` and byte 21 = `09` instead of `89`, on
+a frame whose six pairs of blocks pass the parity check (the block holding the address was repaired, the one
+holding byte 21 was received whole). cyble2mqtt therefore takes a frame as relayed when the sender is an
+`18 ca` address or when bit 0 of byte 21 is set and the sender is not the meter concerned.
 
 Repeaters also send frames of their own; they are not meters and those frames are not read.

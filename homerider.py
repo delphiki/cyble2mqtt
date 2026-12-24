@@ -223,7 +223,8 @@ def read_header(raw):
     sender = s[4:10]
     r = s[12:20]                                   # original meter address, reordered
     origin = bytes([r[0], r[3], r[2], r[5], r[4], r[7]])
-    relayed = sender[:2] == REPEATER
+    # a repeater: the usual address series or, for another series, the "relayed" bit of byte 21
+    relayed = sender[:2] == REPEATER or (bool(s[21] & 1) and origin != sender)
     if not relayed and origin != sender:
         return None                                # inconsistent header (bit errors)
     return {

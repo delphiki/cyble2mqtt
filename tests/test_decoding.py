@@ -54,6 +54,20 @@ class HomeriderFrame(unittest.TestCase):
         self.assertTrue(h["relayed"])
         self.assertEqual(h["repeater"], synth.REPEATER.hex())
 
+    def test_relayed_header_from_a_repeater_of_another_series(self):
+        # seen once: an address in 18 c9 and byte 21 = 09, the "relayed" bit still set
+        other = bytes.fromhex("18c901020304")
+        p = bytearray(synth.homerider_payload(relayed=True, sender=other))
+        p[21] = 0x09
+        h = homerider.read_header(synth.homerider_raw(bytes(p)))
+        self.assertEqual(h["meter"], synth.METER.hex())
+        self.assertTrue(h["relayed"])
+        self.assertEqual(h["repeater"], other.hex())
+
+    def test_another_sender_without_the_relayed_bit_is_rejected(self):
+        p = synth.homerider_payload(relayed=False, sender=bytes.fromhex("18c901020304"))
+        self.assertIsNone(homerider.read_header(synth.homerider_raw(p)))
+
     def test_inconsistent_header_rejected(self):
         p = bytearray(self.payload)
         p[12] ^= 0x01
