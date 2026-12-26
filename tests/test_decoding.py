@@ -217,6 +217,37 @@ class HomeriderFamilyB(unittest.TestCase):
                          {"variant": 0, "index_l": 628305, "since_midnight_1d_l": 141,
                           "since_midnight_2d_l": 235, "index_midnight_l": 628164, "day_before_l": 94})
 
+    def _marked(self, first, kind, **kw):
+        app = bytearray(synth.family_b_application(**kw))
+        app[0], app[5] = first, kind
+        return bytes(app)
+
+    def test_record_with_other_values_in_bytes_0_and_5_is_read(self):
+        # seen on 3 modules: 0c .. 65 fd, 0c .. 66 fd and 00 .. 63 fd instead of 08 .. 63 fd
+        for first, kind in ((0x0c, 0x65), (0x0c, 0x66), (0x00, 0x63)):
+            rec = homerider.read_family_b(self._marked(first, kind, index_l=38479610, since_1d_l=8854, since_2d_l=14509))
+            self.assertIsNotNone(rec, (first, kind))
+            self.assertEqual((rec["index_l"], rec["index_midnight_l"], rec["day_before_l"]), (38479610, 38470756, 5655))
+
+    def test_bytes_never_seen_on_these_modules_are_not_a_family_b_record(self):
+        self.assertIsNone(homerider.read_family_b(self._marked(0x08, 0x21)))
+        app = bytearray(synth.family_b_application())
+        app[6] = 0x00
+        self.assertIsNone(homerider.read_family_b(bytes(app)))
+
+    def test_such_a_record_is_not_taken_for_the_record_of_a_lora_module(self):
+        p = synth.homerider_payload(application=self._marked(0x0c, 0x65))
+        info = homerider.decode_from_copies([(p, "v" * 15)])
+        self.assertIsNotNone(info["family_b"])
+        self.assertEqual((info["daily"], info["monthly"], info["record"]), (None, None, None))
+
+    def test_a_record_that_is_read_tells_the_family_when_the_header_marker_does_not(self):
+        p = bytearray(synth.homerider_payload(application=synth.family_b_application()))
+        p[24] = 0x67                                             # seen once, on a record that reads
+        info = homerider.decode_from_copies([(bytes(p), "v" * 15)])
+        self.assertIsNotNone(info["family_b"])
+        self.assertEqual(info["family"], "B")
+
     def test_variant_0_gives_a_24_hour_total_and_its_hourly_profile(self):
         rec = homerider.read_family_b(synth.family_b_application(variant=0))
         self.assertEqual(rec["window_l"], sum(synth.HOURLY_L))
