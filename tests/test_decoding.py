@@ -1,4 +1,5 @@
 """Decoding tests on fictional frames (python3 -m unittest discover -s tests)."""
+import datetime as dt
 import json
 import os
 import subprocess
@@ -257,6 +258,43 @@ class HomeriderFamilyB(unittest.TestCase):
         self.assertEqual(rec["window_l"], sum(synth.HOURLY_L))
         self.assertEqual(len(rec["hourly_l"]), 24)
         self.assertNotIn("today_l", rec)
+
+    MIDNIGHTS = [500000 + 200 * k + 7 * (k % 3) for k in range(17)]     # fictional, oldest first
+
+    def test_history_frame_gives_the_index_at_17_midnights(self):
+        p = synth.homerider_payload(history=synth.history_application(self.MIDNIGHTS, clock_s=472_347_904))
+        self.assertEqual(len(p), 202)
+        rec = homerider.read_history(p)
+        self.assertEqual(rec["midnights_l"], self.MIDNIGHTS)
+        self.assertEqual(rec["clock_s"], 472_347_904)
+        info = homerider.decode_from_copies([(p, "v" * 13)])
+        self.assertEqual(info["frame_type"], "history")
+        self.assertEqual(info["history"]["midnights_l"], self.MIDNIGHTS)
+        self.assertEqual(info["family"], "B")                    # only these modules send it
+
+    def test_history_frame_is_dated_from_the_day_it_is_received(self):
+        rec = homerider.read_history(synth.homerider_payload(history=synth.history_application(self.MIDNIGHTS)))
+        days = homerider.history_days(rec, dt.datetime.fromisoformat("2026-12-20T09:52:00+01:00"))
+        self.assertEqual(len(days), 17)
+        self.assertEqual(days[dt.date(2026, 12, 20)], self.MIDNIGHTS[-1])   # this morning's midnight
+        self.assertEqual(days[dt.date(2026, 12, 4)], self.MIDNIGHTS[0])     # 16 days back
+        # just after midnight the module's clock, a few minutes late, may still be on the day before
+        self.assertIsNone(homerider.history_days(rec, dt.datetime.fromisoformat("2026-12-20T00:05:00+01:00")))
+
+    def test_history_frame_with_a_lost_block_is_not_read(self):
+        p = synth.homerider_payload(history=synth.history_application(self.MIDNIGHTS))
+        damaged = bytearray(p)
+        damaged[100] ^= 0x10                                     # one bit: neither the CRC nor the parity holds
+        info = homerider.decode_from_copies([(bytes(damaged), "vvvvvvxvvvvvv")])
+        self.assertIsNone(info["history"])
+        self.assertEqual(info["frame_type"], "damaged")
+
+    def test_indexes_that_go_back_are_not_a_history(self):
+        wrong = list(self.MIDNIGHTS)
+        wrong[5] = wrong[4] - 1
+        p = synth.homerider_payload(history=synth.history_application(wrong))
+        self.assertIsNone(homerider.read_history(p))
+        self.assertEqual(homerider.decode_from_copies([(p, "v" * 13)])["frame_type"], "unknown")
 
     def test_profile_lag_is_found_from_what_was_used_between_two_transmissions(self):
         # the profile is the 24 h that end 0, 1 or 11 h before the transmission: what the index gained
@@ -634,6 +672,32 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(hr["index_midnight_time"], "2026-11-26T00:00:00+01:00")
             self.assertEqual((hr["today_l"], hr["yesterday_l"], hr["day_before_l"]), (229, 270, 286))
             self.assertIn(" MQTT cyble2mqtt/123456789abc/reading ", log)   # no LoRa: this is the reading
+
+    def test_replay_of_a_history_frame(self):
+        midnights = [800000 + 150 * k for k in range(17)]
+        payload = synth.homerider_payload(history=synth.history_application(midnights))
+        parts = [synth.noise_cu8(1.5, seed=50),
+                 synth.fsk_iq(synth.homerider_raw(payload), 4800, 90e3, 5e3, seed=51),
+                 synth.noise_cu8(1.5, seed=52)]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "replay.cu8")
+            np.concatenate(parts).tofile(path)
+            env = dict(os.environ, METER="5322 12.34.56.78.9A.BC", INPUT=path, INPUT_START="2026-12-20T09:52:00",
+                       DATA_DIR=os.path.join(d, "data"), MQTT_HOST="", TZ="Europe/Paris", DECODE_WORKERS="1")
+            out = subprocess.run([sys.executable, APP], env=env, capture_output=True, text=True, timeout=int(os.environ.get("TEST_TIMEOUT", 600)))
+            log = out.stdout + out.stderr
+            self.assertEqual(out.returncode, 0, log)
+            self.assertNotIn("unknown length", log)
+            with open(os.path.join(d, "data", "state.json")) as fh:
+                state = json.load(fh)
+            self.assertEqual(state["published"]["frame_type"], "history")
+            self.assertEqual(state["published"]["meter_mode"], "Homerider (decoded)")
+            hist = state["history"]
+            self.assertEqual(hist["midnight_l"]["2026-12-20"], midnights[-1])
+            self.assertEqual(hist["midnight_l"]["2026-12-04"], midnights[0])
+            self.assertEqual(hist["daily_l"]["2026-12-19"], 150)             # used on the 19th
+            self.assertEqual(len(hist["daily_l"]), 16)
+            self.assertIn(" MQTT cyble2mqtt/123456789abc/history ", log)
 
     def test_replay_of_a_short_frame(self):
         payload = synth.homerider_payload(counter=11, short=True, index_l=413881, yesterday_l=566)

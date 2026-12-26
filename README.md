@@ -190,7 +190,7 @@ A **"Water meter"** device with:
 | **Signal** | level of the direct frame, in dB above the noise floor |
 | **Radio path** | `direct`, `relay` or `direct + relay` |
 | **Transmission counter** | counter that goes up by 1 at each transmission (0–15) |
-| **Frame type** | `daily`, `monthly`, `other`, `damaged`, `incomplete` (cut short) or `unknown` (received whole, but of a length that is not read: worth reporting); attributes: raw frames in hex and per-block CRC status |
+| **Frame type** | `daily`, `monthly`, `history`, `other`, `damaged`, `incomplete` (cut short) or `unknown` (received whole, but of a length that is not read: worth reporting); attributes: raw frames in hex and per-block CRC status |
 | **Module silent** | a *problem* alert when nothing is received for `SILENCE_MAX_H` hours |
 | **Temperature** | latest water temperature in °C; unknown after a day without any water used, when the module has no measurement (diagnostic) |
 | **Consumption (last 2 days)** | litres used over the last two days (= index[J] − index[J−2]) (diagnostic) |
@@ -262,6 +262,7 @@ docker compose exec cyble2mqtt python3 hastats.py --backfill --reset     # wipe 
 The **monthly frame** extends that history: once one has been received, each day of the month it describes
 is added too, counted back from the nearest reading — so the days before cyble2mqtt was installed, or a day
 the radio missed, get their bar. Readings always win, and a monthly frame that disagrees with them is ignored.
+On a family-B module the **history frame** does the same for the 16 days before the day it is received.
 
 Rows are matched by timestamp, so the backfill and the twice-daily live push are both safe to repeat. Each
 day's consumption is dated on the day it was actually used (the reading, taken at midnight, is the total at the
@@ -323,6 +324,9 @@ There are two families of modules:
   three transmissions in a row (a day and a half, sometimes more when little water is used) and publishes no
   profile until then. This decoding is **experimental**: it rests on the
   internal consistency of 18 modules over five days, never on a utility's figures, and the litre is assumed.
+  Every 4 days these modules also send a **history frame**: the index at the last 17 midnights. cyble2mqtt
+  publishes it on `cyble2mqtt/<address>/history` (`midnight_l`, the index at each midnight, and `daily_l`,
+  the litres used on each of the 16 days before the day it is received).
   The **Meter mode** sensor shows `Homerider (decoded)`.
 
 So after the first transmission, just look at **Meter mode**. If it says `LoRa (clear)`, you're all set. If
@@ -346,7 +350,7 @@ it says `Homerider (decoded)`, see [Encrypted meters (family B)](#encrypted-mete
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MQTT_PREFIX` | `cyble2mqtt` | topic root: `cyble2mqtt/<address>/reading`, `/homerider`, `/monthly`, `/state` and `/frame` (both with `record_type`: `A` daily, `B` configuration, `C` monthly, `D` daily of a Diehl module; `/frame` holds the raw frames, plus `record`, the de-interleaved record in hex, when its type is not read), `/silent`, `/availability` |
+| `MQTT_PREFIX` | `cyble2mqtt` | topic root: `cyble2mqtt/<address>/reading`, `/homerider`, `/monthly`, `/history`, `/state` and `/frame` (both with `record_type`: `A` daily, `B` configuration, `C` monthly, `D` daily of a Diehl module; `/frame` holds the raw frames, plus `record`, the de-interleaved record in hex, when its type is not read), `/silent`, `/availability` |
 | `DISCOVERY_PREFIX` | `homeassistant` | Home Assistant discovery prefix |
 | `SILENCE_MAX_H` | `13` | hours of silence before the "Module silent" alert |
 | `SAVE_IQ` | `0` | `1`: also keep the raw IQ of each frame from the module in `/data/iq/` (grows fast) |

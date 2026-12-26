@@ -676,6 +676,8 @@ class Decoder:
             self._monthly(info["monthly"], e["t0"])
         if info["family_b"]:
             self._family_b_reading(info["family_b"], e["t0"], ref, has_lora)
+        if info["history"]:
+            self._history(info["history"], e["t0"])
         self.check(force=True)
 
     def _monthly(self, record, t0):
@@ -696,6 +698,31 @@ class Decoder:
         self.state["monthly"] = table
         self._save()
         self._push_stat_soon()                           # the table fills days no reading covers
+
+    def _history(self, record, t0):
+        """Publish the history frame of a module that sends no LoRa frame: the index at the last 17
+        midnights, hence what was used on each of the 16 days before today (see homerider.read_history).
+
+        The module repeats it every 4 days. It fills, in the statistics, the days no frame was received on.
+        """
+        when = dt.datetime.fromtimestamp(t0).astimezone()
+        days = homerider.history_days(record, when)
+        if not days:
+            log.debug("history frame received just after midnight: its days cannot be told, not used")
+            return
+        dates = sorted(days)
+        table = {"midnight_l": {d.isoformat(): days[d] for d in dates},
+                 "daily_l": {a.isoformat(): days[b] - days[a] for a, b in zip(dates, dates[1:])}}
+        old = self.state.get("history") or {}
+        if {k: old.get(k) for k in table} == table:
+            return
+        log.info("history frame from the meter: %s L over the %s days before today",
+                 days[dates[-1]] - days[dates[0]], len(dates) - 1)
+        table["received"] = when.isoformat(timespec="seconds")
+        self.out.pub(f"{self.out.base}/history", table)
+        self.state["history"] = table
+        self._save()
+        self._push_stat_soon()                           # it fills days no reading covers
 
     def _homerider_reading(self, daily, t0, ref, has_lora):
         """Publish the figures decoded from the Homerider frame itself (see homerider.application).
@@ -803,6 +830,8 @@ class Decoder:
             self.out.pub(f"{self.out.base}/homerider", self.state["hr"])
         if self.state.get("monthly"):
             self.out.pub(f"{self.out.base}/monthly", self.state["monthly"])
+        if self.state.get("history"):
+            self.out.pub(f"{self.out.base}/history", self.state["history"])
 
 
 def new_pool(workers):

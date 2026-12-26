@@ -88,10 +88,29 @@ def family_b_application(variant=0, index_l=2563848, since_1d_l=499, since_2d_l=
     return bytes(app)
 
 
+HISTORY_EPOCH = 1325376000    # 2012-01-01T00:00:00Z: the module counts its seconds from there
+
+
+def history_application(midnights_l, clock_s=472_000_000):
+    """The 80 application bytes of the history frame of a module that sends no LoRa frame: its clock,
+    the index at this morning's midnight, then the indexes at the 16 midnights before, oldest first.
+    midnights_l holds the 17 indexes, oldest first."""
+    app = bytearray(80)
+    app[0] = 0xfd
+    app[1:5] = clock_s.to_bytes(4, "little")
+    app[5] = 0x11
+    app[6:10] = midnights_l[-1].to_bytes(4, "little")
+    for i, v in enumerate(midnights_l[:-1]):
+        app[10 + 4 * i:14 + 4 * i] = v.to_bytes(4, "little")
+    app[74:80] = bytes([1, 0, 0, 0, 0, 0x53])
+    return bytes(app)
+
+
 def homerider_payload(counter=5, relayed=False, sender=None, lora_frame=None, application=None, short=False,
-                      **reading):
+                      history=None, **reading):
     """234-byte payload: a plausible header, then the coded application record (daily unless given).
     With application= (see family_b_application) the header carries the family-B markers.
+    With history= (see history_application), the 202-byte history frame of such a module.
     With short=True, the 138-byte form some modules send: bytes 14..17 of the record in the header
     (bytes 22..25, swapped two by two) and only bytes 18..64 and the trailer coded after it."""
     rng = np.random.default_rng(counter)
@@ -106,6 +125,9 @@ def homerider_payload(counter=5, relayed=False, sender=None, lora_frame=None, ap
     s[23] = (counter << 4) | (0x06 if application else 0x08)
     s[24] = 0x03 if application else 0x33
     s[26:28] = b"\xd5\xab"
+    if history:                                    # see history_application: 202 bytes, five pairs of blocks
+        s[0], s[23], s[24] = 0xC9, (counter << 4) | 0x05, 0x63
+        return bytes(s) + interleave(history)
     if short:
         frame = lora_frame or lora_payload(counter=counter, **reading)
         s[0] = 0x89
