@@ -509,7 +509,8 @@ record, and its daily and monthly records are read.
 
 - **Modules without LoRa carry another record.** Checked on the neighbouring modules heard during a
   temporary capture: same interleaving and parity (242/242 frames with every block CRC good, 27 modules),
-  but the application bytes start with `08 00 .. .. .. 63 fd` and have no run of zeros. What is established
+  but the application bytes start with `08 00 .. .. .. 63 fd` (byte 0 and byte 5 take other values on a
+  few modules, whose records read the same) and have no run of zeros. What is established
   (little-endian, litres; `homerider.read_family_b()` reads all of it but the clock of bytes 11–12 and the
   16-day figure of bytes 22–24):
 

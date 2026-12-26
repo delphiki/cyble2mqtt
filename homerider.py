@@ -446,8 +446,15 @@ def record_type(s):
     return f"{p[14] & 0x0F:X}" if p else None
 
 
+_FAMILY_B_KINDS = (0x63, 0x65, 0x66)   # application byte 5 of the records seen; what it tells is not known
+
+
 def _is_family_b(app):
-    return app[0] == 0x08 and app[5:7] == b"\x63\xfd"
+    """True for the record of a module that sends no LoRa frame: `fd` in byte 6 after a known byte 5.
+
+    Byte 0 is not looked at: `08` on most modules, `0c` or `00` on a few whose records read the same.
+    """
+    return app[6] == 0xFD and app[5] in _FAMILY_B_KINDS
 
 
 def read_family_b(app):
@@ -662,7 +669,8 @@ def decode_from_copies(copies):
         "payload": p,
         "status": s,
         "frame_type": ftype,
-        "family": family(p) if blocks_ok(s, *_FAMILY_BYTES) else None,
+        # a record that is read proves the family, whatever the header marker says
+        "family": (family(p) if blocks_ok(s, *_FAMILY_BYTES) else None) or ("B" if family_b else None),
         "daily": daily,
         "monthly": monthly,
         "family_b": family_b,

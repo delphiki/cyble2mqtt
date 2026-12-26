@@ -42,7 +42,7 @@ All multi-byte numbers are little-endian; volumes are in litres.
 | Yesterday's consumption | yes | variant `04` only; a day late on variant `00` |
 | Hourly detail | no | variant `00`: 24 hourly volumes |
 | Older days | the previous month, day by day (monthly record) | the last 16 midnights (history frame, every 4 days) |
-| How to tell | header byte 23 low nibble `8`, byte 24 `33` | header byte 23 low nibble `6`, byte 24 `03`, `07`, `83` or `87` |
+| How to tell | header byte 23 low nibble `8`, byte 24 `33` | header byte 23 low nibble `6`, byte 24 `03`, `07`, `83` or `87` (`67` once: a record that reads tells the family too) |
 
 A module that sends the **short** Homerider frame (see below) carries the family-A records and has no
 family marker.
@@ -233,8 +233,8 @@ refused.
 
 ## Family B
 
-No LoRa frame. The 96 application bytes of the long Homerider frame start with `08 .. .. vv .. 63 fd`,
-and come in two **variants**, named here `00` and `04` after the value byte 3 (`vv`) has on most frames
+No LoRa frame. The 96 application bytes of the long Homerider frame start with `08 .. .. vv .. 63 fd`
+(on a few modules byte 0 or byte 5 differs, see the table below), and come in two **variants**, named here `00` and `04` after the value byte 3 (`vv`) has on most frames
 of each. Byte 3 is not what tells them apart, though: byte 57 is, `ff` on variant `04` and an hour's volume
 on variant `00`, where `ff` cannot occur (it would be more than the whole window). On 171 frames, byte 3
 disagrees with byte 57 on 5, from 5 modules: 3 frames with byte 3 = `00` hold the days of variant `04`
@@ -243,6 +243,13 @@ disagrees with byte 57 on 5, from 5 modules: 3 frames with byte 3 = `00` hold th
 
 Everything here is **consistent** at best: these modules publish nothing in clear and their owners' bills
 are not known, so nothing could be compared with a utility's figure, and the litre is assumed.
+
+Four frames from three modules have another byte 0 or byte 5 (`0c .. 65 fd`, `0c .. 66 fd`, `00 .. 63 fd`).
+They read like the others: on the module heard twice, the midnight references of two days in a row differ
+by exactly the "day before" figure and both hourly profiles add up to their window within 0.4 %; on the
+`00 .. 63 fd` module the midnight reference is the one its history frame gives; the third was heard once
+and only passes the reader's own checks. All three use far more water than a household (1.7 to 9 m³ a day,
+indexes of 970 to 38 000 m³), so byte 5 may tell a meter size.
 
 | Frame | Length byte | Sent |
 |---|---|---|
@@ -256,7 +263,10 @@ Positions are those of the application bytes.
 
 | Bytes | Variant | Content | Confidence | |
 |---|---|---|---|---|
-| 0–6 | both | `08 .. .. vv .. 63 fd`; byte 3 usually follows the variant, see above | consistent | read |
+| 0 | both | `08` on 267 of 271 frames; `0c` on 3 frames (2 modules), `00` on 1. Unknown, not looked at | unknown | – |
+| 3 | both | usually follows the variant, see above | consistent | reported |
+| 5 | both | `63` on 268 of 271 frames; `65` on 2 frames of one module, `66` on 1 frame of another. Unknown; the record reads the same (see above), but whether these modules also count in litres could not be checked | unknown | accepted: `63`, `65`, `66` |
+| 6 | both | `fd` (271 of 271): with byte 5, what tells this record from the one of family A | consistent | read |
 | 7–10 | both | **index at the moment of transmission** | consistent | read: Index |
 | 11–12 | `00` | the module's clock: time since midnight, in units of 900/512 s (it runs 1 to 6 minutes late) | consistent | – |
 | 13–15 | both | used since the midnight that started yesterday | consistent | read |
