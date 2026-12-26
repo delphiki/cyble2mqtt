@@ -1,3 +1,7 @@
+## 0.17.0
+
+- read the history frame of family-B modules
+
 ## 0.16.1
 
 - read a copy relayed by a repeater of another address series
