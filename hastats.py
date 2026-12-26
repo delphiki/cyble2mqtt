@@ -142,10 +142,42 @@ def family_b_transmissions(path):
     return out
 
 
-def _family_b_points(transmissions):
-    """Every (time in seconds, index) the records give, sorted: transmissions, midnights, profile hours."""
+def family_b_midnights(path):
+    """Reads frames.jsonl and returns {midnight: index} from the history frames (see homerider.read_history).
+
+    A later frame repeats the midnights of the one before; they agree, so the last one read is kept.
+    """
+    out = {}
+    try:
+        f = open(path)
+    except OSError:
+        return out
+    with f:
+        for line in f:
+            try:
+                row = json.loads(line)
+                when = dt.datetime.fromisoformat(row["t"]).astimezone()
+                if row.get("path") == "lora":
+                    continue
+                info = homerider.decode_from_copies([(homerider.payload(bytes.fromhex(row["hex"])),
+                                                      row.get("blocks") or "")])
+            except (ValueError, KeyError, TypeError, IndexError, struct.error):
+                continue
+            days = info and info["history"] and homerider.history_days(info["history"], when)
+            for day, index_l in (days or {}).items():
+                out[dt.datetime.combine(day, dt.time()).astimezone()] = index_l
+    return out
+
+
+def _family_b_points(transmissions, midnights=None):
+    """Every (time in seconds, index) the records give, sorted: transmissions, midnights, profile hours.
+
+    midnights: {midnight: index} from the history frames, exact like the midnights of the records.
+    """
     live = [(when.timestamp(), rec["index_l"]) for when, rec in transmissions]
     extra, hours_of = {}, {}
+    for midnight, index_l in (midnights or {}).items():
+        extra[midnight.timestamp()] = index_l
     known = {"seen": [], "lag_h": None}
     for when, rec in transmissions:
         if "hourly_l" in rec:
@@ -200,14 +232,14 @@ def _family_b_points(transmissions):
     return sorted(points.items())
 
 
-def family_b_series(transmissions, spread=False):
+def family_b_series(transmissions, spread=False, midnights=None):
     """[(end of a clock hour, index), ...] from the family-B records of frames.jsonl.
 
     Between two points an hour apart or less (the hours of a profile) the index is read on the
     straight line. On a longer stretch nothing says when the water ran: it is all put where the
     stretch ends, or drawn evenly along it with spread=True (cosmetic, like HA_SPREAD on family A).
     """
-    pts = _family_b_points(transmissions)
+    pts = _family_b_points(transmissions, midnights)
     rows, i = [], 0
     for hour in range(int(-(-pts[0][0] // 3600)), int(pts[-1][0] // 3600) + 1) if pts else ():
         t = hour * 3600
@@ -233,7 +265,7 @@ def series_from_frames(path, spread=False):
     rows = index_series_from_frames(path)
     if rows:
         return rows, False
-    return family_b_series(family_b_transmissions(path), spread), True
+    return family_b_series(family_b_transmissions(path), spread, family_b_midnights(path)), True
 
 
 def build_import_message(meter, rows, unit="L", name="Water (cyble2mqtt)", statistic=None, spread=False,

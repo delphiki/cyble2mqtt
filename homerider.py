@@ -3,6 +3,7 @@
 Meters: mode R2, 4.8 kchips/s Manchester (2.4 kbit/s) around 868.09 MHz, 263-byte raw frames.
 Repeaters: same format at 19.2 kchips/s around 868.43-868.56 MHz; they copy the relayed meter's header.
 """
+import datetime as dt
 import math
 
 import numpy as np
@@ -245,6 +246,8 @@ def frame_type(s):
     """
     if is_short(s):
         return "daily" if s[23] & 0x0F in (lora.DAILY, lora.DIEHL_DAILY) else "other"
+    if read_history(s):
+        return "history"
     if len(s) < 234:
         # the length byte tells a frame cut short from a whole one of a length never worked out
         return "unknown" if s and len(s) == s[0] + 1 else "incomplete"
@@ -261,6 +264,8 @@ def family(s):
     if len(s) < 25 or is_short(s):                 # a short frame has no family markers
         return None
     nibble, b24 = s[23] & 0x0f, s[24]
+    if is_history(s):                              # only the modules without LoRa were heard sending it
+        return "B" if (nibble, b24) == (5, 0x63) else None
     if nibble == 8 and b24 == 0x33:
         return "A"
     if nibble == 6 and b24 in (0x03, 0x07, 0x83, 0x87):
@@ -494,6 +499,54 @@ def read_family_b(app):
     return rec
 
 
+# --- The history frame ---------------------------------------------------------------------------
+# A module that sends no LoRa frame also sends, every 4 days, 202 payload bytes (length byte 0xc9,
+# 13 blocks): 80 application bytes in five pairs of blocks, interleaved and protected like the six
+# of the reading frame. They hold the module's clock and the index at 17 midnights in a row:
+#     0      fd
+#     1-4    the module's clock, in seconds since 2012-01-01 (it follows the reception time to a
+#            couple of minutes on the modules heard)
+#     6-9    index at this morning's midnight
+#     10-73  the indexes at the 16 midnights before, 4 bytes each, oldest first
+#     79     53
+# Checked on 25 frames from 19 modules: the indexes never go back, two frames of one module 4 days
+# apart agree on every midnight they share (52/52), and each midnight is the one the reading
+# frames of that module give (120/120).
+HISTORY_LENGTH = APPLICATION_START + 160
+HISTORY_DAYS = 16
+
+
+def is_history(s):
+    """True for the 202-byte form of the frame, received whole."""
+    return len(s) == HISTORY_LENGTH and s[0] == HISTORY_LENGTH - 1
+
+
+def read_history(s):
+    """The history record of a payload, or None: {"clock_s", "midnights_l": 17 indexes, oldest first}."""
+    if not is_history(s):
+        return None
+    app = b"".join(_pair_bytes(s, pair) for pair in range(5))
+    if app[0] != 0xFD or app[79] != 0x53:
+        return None
+    before = [int.from_bytes(app[10 + 4 * i:14 + 4 * i], "little") for i in range(HISTORY_DAYS)]
+    midnights = before + [int.from_bytes(app[6:10], "little")]
+    if any(b < a for a, b in zip(midnights, midnights[1:])):
+        return None                                # an index does not go back: this is something else
+    return {"clock_s": int.from_bytes(app[1:5], "little"), "midnights_l": midnights}
+
+
+def history_days(rec, when):
+    """{date: index at the midnight that starts it} for a history record received at `when`, or None.
+
+    The midnights are those of the module's own clock, which runs a few minutes late: a frame
+    received just after midnight may still count from the day before, so it is left undated.
+    """
+    if when.hour == 0 and when.minute < 15:
+        return None
+    last = when.date()
+    return {last - dt.timedelta(days=HISTORY_DAYS - k): v for k, v in enumerate(rec["midnights_l"])}
+
+
 def hourly_profile(window_l, codes):
     """The litres used in each of the 24 hours of a family-B window, oldest first, or None.
 
@@ -569,6 +622,7 @@ def decode_from_copies(copies):
         record          : bytes 14..64 of the record if all its blocks survived, else None
         family_b        : read_family_b() if the first three pairs of blocks survived, else None;
                           its hourly profile is left out if the fourth pair did not survive
+        history         : read_history() if its five pairs of blocks survived, else None
         short           : True for the 138-byte form of the frame (see is_short)
     The reading decodes as soon as its own blocks are intact, even if an unrelated block is not.
     """
@@ -594,6 +648,7 @@ def decode_from_copies(copies):
     # ... except the hourly profile, which runs on to byte 57: its last ten hours are in the fourth pair
     if family_b and "hourly_l" in family_b and not _pair_ok(p, s, 3):
         del family_b["hourly_l"]
+    history = read_history(p) if is_history(p) and all(_pair_ok(p, s, pair) for pair in range(5)) else None
     if s.count("x"):
         ftype = "damaged"
     else:
@@ -611,6 +666,7 @@ def decode_from_copies(copies):
         "daily": daily,
         "monthly": monthly,
         "family_b": family_b,
+        "history": history,
         "short": short,
         "record_type": rtype,
         "record": _record(p)[14:65] if rtype and whole else None,

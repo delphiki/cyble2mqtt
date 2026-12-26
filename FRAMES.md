@@ -41,7 +41,7 @@ All multi-byte numbers are little-endian; volumes are in litres.
 | The reading is | the index **at midnight**, the same in both transmissions of a day | the index **at the moment of transmission** |
 | Yesterday's consumption | yes | variant `04` only; a day late on variant `00` |
 | Hourly detail | no | variant `00`: 24 hourly volumes |
-| Older days | the previous month, day by day (monthly record) | the last 16 midnights (history frame, variant `00`) |
+| Older days | the previous month, day by day (monthly record) | the last 16 midnights (history frame, every 4 days) |
 | How to tell | header byte 23 low nibble `8`, byte 24 `33` | header byte 23 low nibble `6`, byte 24 `03`, `07`, `83` or `87` |
 
 A module that sends the **short** Homerider frame (see below) carries the family-A records and has no
@@ -247,7 +247,7 @@ are not known, so nothing could be compared with a utility's figure, and the lit
 | Frame | Length byte | Sent |
 |---|---|---|
 | reading | `e9` | twice a day |
-| history | `c9` | now and then (variant `00`) |
+| history | `c9` | every 4 days |
 | status | `e9` | rarely |
 
 ### Reading record
@@ -310,15 +310,27 @@ litres = total × exp((byte − 254) / 25.5)
 
 ### History frame
 
-80 application bytes (length byte `c9`). Seen twice, on two modules of variant `00`. Not read: reported as
-`unknown`.
+80 application bytes (length byte `c9`), in five pairs of blocks interleaved and protected like the six of
+the reading frame. Header byte 23 has low nibble `5`, byte 24 is `63`. Sent every 4 days at a time of the
+module's own, by modules of both variants (33 frames from 25 modules; the four modules heard twice were
+heard 4 days apart to the minute). Read by `homerider.read_history()`: frame type `history`.
 
-| Application bytes | Content | Confidence |
-|---|---|---|
-| 0–5 | `fd .. .. 27 1c 1x` | unknown |
-| 6–9 | index at this morning's midnight | likely |
-| 10–73 | sixteen indexes at the midnights before, 4 bytes each, oldest (16 days back) first | likely |
-| 74–79 | `08 00 00 00 00 53` | unknown |
+| Application bytes | Content | Confidence | Evidence |
+|---|---|---|---|
+| 0 | `fd` | constant | 25 of 25 |
+| 1–4 | the module's clock: seconds since 2012-01-01 00:00 UTC | consistent | within 4 minutes of the reception time on 24 of 25 frames (median 24 s), 76 minutes off on the other |
+| 5 | `10`, `11`, `16` or `23` | unknown | – |
+| 6–9 | index at this morning's midnight | checked | see below |
+| 10–73 | sixteen indexes at the midnights before, 4 bytes each, oldest (16 days back) first | checked | see below |
+| 74 | `00`, `01` or `08` | unknown | – |
+| 75–78 | `00 00 00 00` | constant | 25 of 25 |
+| 79 | `53` | constant | 25 of 25 |
+
+Checked on the 25 frames received with every parity check right (19 modules): the seventeen indexes never go
+back; two frames of one module 4 days apart give the same index for every midnight they share (52 of 52);
+and each midnight is the one the reading frames of the same module give (`index_midnight_l`, 120 of 120).
+The midnights are those of the module's clock: a frame received in the first quarter of an hour of a day is
+not dated.
 
 ### Status frame
 

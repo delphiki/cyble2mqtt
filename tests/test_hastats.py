@@ -281,6 +281,34 @@ class FamilyBSeries(unittest.TestCase):
         self.assertFalse(hourly)
         self.assertEqual([v for _, v in rows], [554447])
 
+    def _with_history(self, received, times=()):
+        """frames.jsonl with a history frame received at that time, after the usual transmissions."""
+        path = self._file(times, variant=4)
+        when = dt.datetime.fromisoformat(received)
+        day = when.replace(hour=0, minute=0, second=0, microsecond=0)
+        midnights = [round(self._index(day - dt.timedelta(days=16 - k))) for k in range(17)]
+        raw = synth.homerider_raw(synth.homerider_payload(history=synth.history_application(midnights)))
+        with open(path, "a") as f:
+            for path_, delay in (("direct", 0), ("relay", 4)):
+                f.write(json.dumps({"t": (when + dt.timedelta(seconds=delay)).isoformat(), "path": path_,
+                                    "hex": raw.hex(), "blocks": "v" * 13}) + "\n")
+        rows, hourly = hastats.series_from_frames(path)
+        self.assertTrue(hourly)
+        return {t.isoformat(): v for t, v in rows}
+
+    def test_history_frame_fills_the_16_days_before(self):
+        got = self._with_history("2026-12-28T10:00:00+01:00", self.TIMES)
+        for day in range(12, 29):                                # 17 midnights, back to the 12th
+            m = dt.datetime.fromisoformat(f"2026-12-{day:02d}T00:00:00+01:00")
+            self.assertEqual(got[m.isoformat()], round(self._index(m)), day)
+        d20 = got["2026-12-21T00:00:00+01:00"] - got["2026-12-20T00:00:00+01:00"]
+        self.assertEqual(d20, sum(synth.HOURLY_L))               # a day no transmission was received on
+
+    def test_history_frame_alone_gives_a_series(self):
+        got = self._with_history("2026-12-28T10:00:00+01:00")
+        self.assertEqual(got["2026-12-12T00:00:00+01:00"], round(self._index(dt.datetime.fromisoformat("2026-12-12T00:00:00+01:00"))))
+        self.assertEqual(got["2026-12-28T00:00:00+01:00"], round(self._index(dt.datetime.fromisoformat("2026-12-28T00:00:00+01:00"))))
+
     def test_each_transmission_is_counted_once(self):
         got = self._sums(self.TIMES, variant=4)
         self.assertEqual(got["2026-12-10T08:00:00+01:00"], round(self._index(dt.datetime.fromisoformat(self.TIMES[0]))))
